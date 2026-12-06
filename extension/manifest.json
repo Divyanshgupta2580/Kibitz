@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Kibitz",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Best-move arrows for lichess, powered by Stockfish running on your machine.",
   "content_scripts": [
     {

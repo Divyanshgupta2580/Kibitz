@@ -83,6 +83,10 @@
       overlay.clear();
       lastDrawn = null;
       lastKey = "";
+      // The board can exist while the position is briefly unreadable (page
+      // still rendering, piece animation). Keep checking instead of waiting
+      // for the next move.
+      if (document.querySelector("cg-board")) retry();
       return status("no-position");
     }
 

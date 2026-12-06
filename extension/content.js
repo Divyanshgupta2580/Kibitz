@@ -5,7 +5,7 @@
 (() => {
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
-  const BUILD = "0.4.2";
+  const BUILD = "0.4.3";
 
   globalThis.__kibitzOverlay?.destroy();
 
@@ -20,6 +20,7 @@
   let observer = null;
   let boardEl = null;
   let boardRevision = 0;
+  let lastBoardMutation = 0;
   let upkeepTimer = null;
   const boardFenCache = { revision: -1, fen: null, transient: false };
 
@@ -283,6 +284,14 @@
       return stablePosition.fen ?? null;
     }
 
+    // Moves animate the pieces. A read in the middle of that animation can
+    // latch a half-moved layout that then looks stable forever. Wait until
+    // the board has been quiet for a moment, then read it once.
+    if (lastBoardMutation && Date.now() - lastBoardMutation < 260) {
+      transientRead = true;
+      return stablePosition.fen ?? null;
+    }
+
     const black = isFlipped(board);
     const squareOf = (el) => {
       const match = /translate\(\s*(-?[\d.]+)px(?:,\s*(-?[\d.]+)px)?\s*\)/.exec(el.getAttribute("style") || "");
@@ -381,9 +390,13 @@
     const board = findBoard();
     if (board) {
       if (boardFenCache.revision !== boardRevision) {
-        boardFenCache.fen = readBoardFen(board);
+        const fresh = readBoardFen(board);
+        boardFenCache.fen = fresh;
         boardFenCache.transient = transientRead;
-        boardFenCache.revision = boardRevision;
+        // Never cache a miss or a mid-drag/mid-animation fallback: nothing
+        // will invalidate it afterwards, so it would hide the real position
+        // until the next move or a reload.
+        boardFenCache.revision = fresh && !transientRead ? boardRevision : -1;
       }
       if (boardFenCache.fen) {
         return boardFenCache.transient ? { fen: boardFenCache.fen, transient: true } : { fen: boardFenCache.fen };
@@ -693,6 +706,7 @@
   observer = new MutationObserver((records) => {
     if (!records.some(boardMutation)) return;
     boardRevision++;
+    lastBoardMutation = Date.now();
     const board = findBoard();
     if (!board) return;
     ensureSvg(board.parentElement);
@@ -842,6 +856,10 @@
       overlay.clear();
       lastDrawn = null;
       lastKey = "";
+      // The board can exist while the position is briefly unreadable (page
+      // still rendering, piece animation). Keep checking instead of waiting
+      // for the next move.
+      if (document.querySelector("cg-board")) retry();
       return status("no-position");
     }
 
