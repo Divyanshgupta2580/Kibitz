@@ -44,11 +44,14 @@ After editing `overlay.js` or `extension/driver.js`, rebuild with
 ### Reliability
 
 - The server rejects impossible positions before they reach Stockfish (the
-  WASM engine aborts on those).
+  WASM engine aborts on those), including adjacent kings and positions where
+  the side that just moved is still in check.
 - If the engine process does die, the server fails pending searches and
   starts a fresh engine within about a second.
 - A search that stops answering is stopped by a watchdog instead of blocking
   every later hint.
+- A mid-animation board read is never cached, so a move cannot leave the
+  overlay stuck on a half-moved position until a reload.
 
 ### Moving the panel
 
@@ -64,12 +67,17 @@ On a live game the overlay coaches your side only (and the opponent's too if
 you turn that on). On analysis boards and finished-game review it coaches
 whoever is to move, since there is no "your turn" there.
 
+In a live game the side to move comes from the running clock, which is more
+reliable than the last-move highlights. The coached side is remembered per
+game, so flipping the board does not silently switch who gets hints. The
+Coach setting can still force White or Black.
+
 ### How it fits together
 
 - `overlay.js` draws on the board: ranked green arrows with number badges,
   a matching ranked list, the eval chip, and the settings panel. It reads the
-  shown position from the page (FEN field on analysis pages, move list on
-  game pages).
+  shown position from the page (FEN field on analysis pages, the board's own
+  pieces and last-move squares on game pages).
 - `extension/driver.js` watches the board and asks the local server for a
   hint whenever the position changes.
 - `server.js` hosts Stockfish (WASM in Node) behind `/api/hint`.
