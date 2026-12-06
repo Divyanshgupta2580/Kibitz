@@ -29,6 +29,29 @@ const sendEngine = (command) => engineProcess.stdin.write(`${command}\n`);
 const engineQueue = [];
 let engineSearch = null;
 let engineReady = false;
+const clientSeq = new Map();
+
+// A newer request from the same tab supersedes its older ones: stale
+// searches are stopped so the engine always works on the latest position.
+function supersede(client, seq) {
+  if (!client) return;
+  const latest = clientSeq.get(client) ?? 0;
+  if (seq <= latest) return;
+  clientSeq.set(client, seq);
+  if (engineSearch && engineSearch.client === client && (engineSearch.seq ?? 0) < seq) {
+    if (!engineSearch.cancelled) {
+      engineSearch.cancelled = true;
+      sendEngine("stop");
+    }
+  }
+  for (let index = engineQueue.length - 1; index >= 0; index--) {
+    const queued = engineQueue[index];
+    if (queued.client === client && (queued.seq ?? 0) < seq) {
+      queued.resolve(null);
+      engineQueue.splice(index, 1);
+    }
+  }
+}
 
 function onEngineLine(rawLine) {
   const line = String(rawLine).trim();
@@ -51,11 +74,15 @@ function onEngineLine(rawLine) {
     const search = engineSearch;
     engineSearch = null;
     if (search) {
-      const uci = line.split(/\s+/)[1];
-      const lines = Object.entries(search.lines)
-        .map(([rank, slot]) => ({ rank: Number(rank), ...slot }))
-        .sort((a, b) => a.rank - b.rank);
-      search.resolve(uci && uci !== "(none)" ? { uci, lines } : null);
+      if (search.cancelled) {
+        search.resolve(null);
+      } else {
+        const uci = line.split(/\s+/)[1];
+        const lines = Object.entries(search.lines)
+          .map(([rank, slot]) => ({ rank: Number(rank), ...slot }))
+          .sort((a, b) => a.rank - b.rank);
+        search.resolve(uci && uci !== "(none)" ? { uci, lines } : null);
+      }
     }
     drainEngine();
   }
@@ -88,9 +115,9 @@ function drainEngine() {
   sendEngine(`go depth ${engineSearch.depth}`);
 }
 
-function search(fen, depth, multipv = 1) {
+function search(fen, depth, multipv = 1, client = "", seq = 0) {
   return new Promise((resolve) => {
-    engineQueue.push({ fen, depth, multipv, lines: {}, resolve });
+    engineQueue.push({ fen, depth, multipv, client, seq, lines: {}, resolve });
     drainEngine();
   });
 }
@@ -104,7 +131,7 @@ const HINT_CACHE_LIMIT = 300;
 
 /* Hint API */
 
-async function buildHint(url) {
+async function buildHint(url, headers = {}) {
   const depth = Math.min(18, Math.max(6, Number(url.searchParams.get("depth")) || 12));
   const multipv = Math.min(5, Math.max(1, Number(url.searchParams.get("multipv")) || 3));
   let fen;
@@ -134,7 +161,12 @@ async function buildHint(url) {
   const key = `${fen}|${depth}|${multipv}`;
   if (hintCache.has(key)) return hintCache.get(key);
 
-  const result = await search(fen, depth, multipv);
+  const client = String(headers["x-kibitz-client"] || "").slice(0, 64);
+  const seq = Number(headers["x-kibitz-seq"]) || 0;
+  supersede(client, seq);
+
+  const result = await search(fen, depth, multipv, client, seq);
+  if (!result) return { cancelled: true };
   const turn = new Chess(fen).turn();
 
   const lines = (result?.lines ?? [])
@@ -209,8 +241,9 @@ const types = {
 
 const server = http.createServer(async (req, res) => {
   res.setHeader("access-control-allow-origin", "*");
-  res.setHeader("access-control-allow-headers", "content-type");
+  res.setHeader("access-control-allow-headers", "content-type, x-kibitz-client, x-kibitz-seq");
   res.setHeader("access-control-allow-private-network", "true");
+  res.setHeader("access-control-max-age", "600");
 
   if (req.method === "OPTIONS") {
     res.writeHead(204).end();
@@ -221,8 +254,12 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === "/api/hint") {
     try {
-      const payload = await buildHint(url);
-      res.writeHead(payload.error ? 400 : 200, { "content-type": "application/json; charset=utf-8" });
+      const payload = await buildHint(url, req.headers);
+      const cacheable = !payload.error && !payload.cancelled;
+      res.writeHead(payload.error ? 400 : 200, {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": cacheable ? "public, max-age=3600" : "no-store",
+      });
       res.end(JSON.stringify(payload));
     } catch (error) {
       console.error("hint failed", error);
