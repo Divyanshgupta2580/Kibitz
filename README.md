@@ -87,13 +87,20 @@ Settings live behind the "K" button on the board:
 
 - Top moves: 1 to 5 (default 3). Arrow 1 is the brightest and thickest, and
   the number badge tells the arrows apart.
+- Engine: Lite (small network, fast) or Full (the 95 MB network, stronger,
+  about 1s to load and roughly 600 MB of RAM).
 - Opponent hints: off by default, so the board stays clean during their turn.
 - Depth: engine depth (default 12).
+- Coach: Auto, White or Black.
+
+The same settings are in the toolbar popup, which opens when you click the
+Kibitz icon. The popup, the K panel and every open tab sync through
+`chrome.storage`, and the chosen engine is switched on the local server.
 
 They are also available as an API, persisted in the tab's localStorage:
 
 ```js
-__kibitzOverlay.configure({ multiPv: 2, showOpponent: true, depth: 10 })
+__kibitzOverlay.configure({ multiPv: 2, showOpponent: true, depth: 10, engine: "full" })
 ```
 
 `myColor` defaults to `"auto"`, which follows the board orientation (i.e.
@@ -118,19 +125,24 @@ Open http://localhost:4173 after `npm start`.
 `server.js` also hosts Stockfish (WASM, in Node) behind:
 
 ```
-GET /api/hint?fen=<fen>&depth=12&multipv=3
-GET /api/hint?moves=e4,e5,Nf3&depth=12&multipv=3
+GET /api/health
+GET /api/engine?name=lite|full
+GET /api/hint?fen=<fen>&depth=12&multipv=3&engine=lite|full
+GET /api/hint?moves=e4,e5,Nf3&depth=12&multipv=3&engine=lite|full
 ```
 
 It returns the FEN, side to move, and ranked lines with SAN, eval and the
-best move. Useful for scripts and for the automation-driven variant of the
-overlay.
+best move. `engine` selects the Lite or Full WASM build and switches the
+server's engine process if needed. `/api/health` reports the active engine
+and whether it is ready.
 
 ## Layout
 
 - `server.js` - static files + Stockfish hint API
 - `overlay.js` - lichess board overlay: position reading, arrows, settings
 - `extension/` - the MV3 extension (`manifest.json`, `driver.js`, generated `content.js`)
+- `extension/popup.html`, `popup.css`, `popup.js` - the toolbar popup
+- `extension/icons/` - toolbar and store icons
 - `scripts/build-extension.mjs` - concatenates `overlay.js` + `driver.js`
 - `coach.js` - in-page Stockfish worker + auto-update loop (no-install injection)
 - `app.js`, `index.html`, `styles.css`, `engine.js` - the standalone coach board

@@ -15,6 +15,9 @@ const initStockfish = require("stockfish");
 const root = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT) || 4173;
 
+const ENGINE_BUILD = { lite: "lite-single", full: "single" };
+let engineKind = "lite";
+
 /* Stockfish, one search at a time */
 
 // The engine runs as a child process so its output arrives line by line.
@@ -22,7 +25,7 @@ const port = Number(process.env.PORT) || 4173;
 // so one bad search cannot take the coach offline for the rest of the game.
 let engineProcess = null;
 let readyTimer = null;
-let restartScheduled = false;
+let restartTimer = null;
 
 const engineQueue = [];
 let engineSearch = null;
@@ -39,10 +42,9 @@ function sendEngine(command) {
 }
 
 function scheduleRestart() {
-  if (restartScheduled) return;
-  restartScheduled = true;
-  setTimeout(() => {
-    restartScheduled = false;
+  if (restartTimer) return;
+  restartTimer = setTimeout(() => {
+    restartTimer = null;
     startEngine();
   }, 1000);
 }
@@ -63,8 +65,24 @@ function failEngine() {
 function startEngine() {
   engineReady = false;
   clearTimeout(readyTimer);
+  let enginePath;
+  try {
+    enginePath = initStockfish.findEngine(ENGINE_BUILD[engineKind]);
+  } catch (error) {
+    console.error(`engine ${engineKind} unavailable:`, error?.message || error);
+    if (engineKind !== "lite") {
+      engineKind = "lite";
+      try {
+        enginePath = initStockfish.findEngine(ENGINE_BUILD.lite);
+      } catch {
+        return;
+      }
+    } else {
+      return;
+    }
+  }
   let stderrTail = "";
-  const proc = spawn(process.execPath, [initStockfish.findEngine("lite-single")], {
+  const proc = spawn(process.execPath, [enginePath], {
     stdio: "pipe",
   });
   engineProcess = proc;
@@ -98,6 +116,40 @@ function startEngine() {
     }
   }, 15000);
   sendEngine("uci");
+}
+
+// Switching builds means starting a different WASM engine. In-flight work is
+// cancelled and the next request waits for the new engine to be ready.
+function switchEngine(kind) {
+  if (!ENGINE_BUILD[kind] || kind === engineKind) return engineKind;
+  try {
+    initStockfish.findEngine(ENGINE_BUILD[kind]);
+  } catch (error) {
+    console.error(`engine build ${kind} unavailable:`, error?.message || error);
+    return engineKind;
+  }
+  console.log(`switching engine to ${kind}`);
+  engineKind = kind;
+  const proc = engineProcess;
+  engineProcess = null; // old process events are now ignored
+  engineReady = false;
+  clearTimeout(readyTimer);
+  clearTimeout(restartTimer);
+  restartTimer = null;
+  if (engineSearch) {
+    clearTimeout(engineSearch.timer);
+    clearTimeout(engineSearch.killTimer);
+    engineSearch.resolve(null);
+    engineSearch = null;
+  }
+  for (const queued of engineQueue.splice(0)) queued.resolve(null);
+  try {
+    proc?.kill("SIGKILL");
+  } catch {
+    // already gone
+  }
+  startEngine();
+  return engineKind;
 }
 
 // A newer request from the same tab supersedes its older ones: stale
@@ -314,9 +366,12 @@ async function buildHint(url, headers = {}) {
     return { error: "invalid position" };
   }
 
-  const key = `${fen}|${depth}|${multipv}`;
-  if (process.env.KIBITZ_DEBUG) console.log(`hint fen=${fen}`);
+  const engineParam = url.searchParams.get("engine");
+  if (engineParam === "lite" || engineParam === "full") switchEngine(engineParam);
+
+  if (process.env.KIBITZ_DEBUG) console.log(`hint fen=${fen} engine=${engineKind}`);
   if (!playableFen(fen)) return { error: "invalid position" };
+  const key = `${fen}|${depth}|${multipv}|${engineKind}`;
   if (hintCache.has(key)) return hintCache.get(key);
 
   const client = String(headers["x-kibitz-client"] || "").slice(0, 64);
@@ -416,6 +471,28 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (url.pathname === "/api/health") {
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        engine: engineKind,
+        ready: engineReady,
+        searching: Boolean(engineSearch),
+        queued: engineQueue.length,
+      })
+    );
+    return;
+  }
+
+  if (url.pathname === "/api/engine") {
+    const name = url.searchParams.get("name");
+    if (name === "lite" || name === "full") switchEngine(name);
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify({ engine: engineKind, ready: engineReady }));
+    return;
+  }
+
   if (url.pathname === "/api/hint") {
     try {
       const payload = await buildHint(url, req.headers);
@@ -462,4 +539,13 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(port, "127.0.0.1", () => {
   console.log(`Kibitz on http://localhost:${port}`);
+});
+
+process.on("uncaughtException", (error) => {
+  console.error("uncaught exception:", error);
+  failEngine();
+});
+
+process.on("unhandledRejection", (error) => {
+  console.error("unhandled rejection:", error);
 });

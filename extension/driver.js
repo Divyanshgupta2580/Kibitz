@@ -64,12 +64,13 @@
     return `${pieces}#${last}`;
   }
 
-  function requestHint(position, depth, multipv) {
+  function requestHint(position, depth, multipv, engine) {
     const params = new URLSearchParams();
     if (position.fen) params.set("fen", position.fen);
     else params.set("moves", position.moves.join(","));
     params.set("depth", String(depth));
     params.set("multipv", String(multipv));
+    params.set("engine", engine === "full" ? "full" : "lite");
     return fetch(`${API}?${params}`, {
       headers: {
         "x-kibitz-client": CLIENT,
@@ -125,10 +126,11 @@
       }
     }
     const turn = clockTurn || turnOf(query);
+    const engine = config.engine === "full" ? "full" : "lite";
     document
       .querySelector("svg.kibitz-overlay")
       ?.setAttribute("data-kibitz-turn", `${turn}:${clockTurn ? "clock" : "board"}`);
-    const key = JSON.stringify([query, turn, config.multiPv, config.depth, config.showOpponent, config.myColor]);
+    const key = JSON.stringify([query, turn, config.multiPv, config.depth, config.showOpponent, config.myColor, engine]);
     if (key === lastKey) {
       // A repaint (page re-render, drag cleanup) can empty our svg without a
       // position change. Put the last hint back instead of going silent.
@@ -147,7 +149,7 @@
     const quickDepth = Math.max(6, Math.min(QUICK_DEPTH, config.depth - 2));
     status("requesting");
     try {
-      const quick = await requestHint(query, quickDepth, config.multiPv);
+      const quick = await requestHint(query, quickDepth, config.multiPv, engine);
       if (id !== seq) return;
       if (quick.cancelled) {
         lastKey = "";
@@ -187,7 +189,7 @@
 
     if (quickDepth < config.depth) {
       try {
-        const full = await requestHint(query, config.depth, config.multiPv);
+        const full = await requestHint(query, config.depth, config.multiPv, engine);
         if (id !== seq) return;
         if (full.cancelled) return status("deep-cancelled");
         lastDrawn = full;

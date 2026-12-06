@@ -5,16 +5,26 @@
 (() => {
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
-  const BUILD = "0.4.5";
+  const CONFIG_STORAGE_KEY = "kibitz.config";
+  const BUILD = "0.5.0";
 
   globalThis.__kibitzOverlay?.destroy();
 
-  const defaults = { multiPv: 3, showOpponent: false, myColor: "auto", depth: 12, uiPos: null };
+  const defaults = { multiPv: 3, showOpponent: false, myColor: "auto", depth: 12, uiPos: null, engine: "lite" };
   let config = { ...defaults };
+  let storageListener = null;
   try {
     config = { ...config, ...JSON.parse(localStorage.getItem(CONFIG_KEY) || "{}") };
   } catch {
     // a broken stored config falls back to the defaults
+  }
+
+  function sharedStorage() {
+    try {
+      return globalThis.chrome?.storage?.local ?? null;
+    } catch {
+      return null;
+    }
   }
 
   let observer = null;
@@ -486,6 +496,14 @@
     } catch {
       // private mode or storage denied: keep the in-memory config
     }
+    const shared = sharedStorage();
+    if (shared) {
+      try {
+        shared.set({ [CONFIG_STORAGE_KEY]: config });
+      } catch {
+        // storage unavailable
+      }
+    }
     syncPanel();
     return config;
   }
@@ -678,6 +696,9 @@
       <div class="kibitz-row"><span>Top moves</span><div class="kibitz-seg" role="group" aria-label="Number of moves shown">
         ${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-n="${n}">${n}</button>`).join("")}
       </div></div>
+      <div class="kibitz-row"><label for="kibitz-engine">Engine</label><select id="kibitz-engine">
+        <option value="lite">Lite (fast)</option><option value="full">Full (strong)</option>
+      </select></div>
       <div class="kibitz-row"><label for="kibitz-opp">Opponent hints</label><input id="kibitz-opp" type="checkbox"></div>
       <div class="kibitz-row"><label for="kibitz-color">Coach</label><select id="kibitz-color">
         <option value="auto">Auto</option><option value="white">White</option><option value="black">Black</option>
@@ -719,7 +740,11 @@
       applyConfig({ myColor: event.target.value });
     });
     panel.querySelector("#kibitz-depth").addEventListener("change", (event) => {
-      applyConfig({ depth: Number(event.target.value) });
+      const depth = Number(event.target.value);
+      if (Number.isFinite(depth) && depth >= 6) applyConfig({ depth });
+    });
+    panel.querySelector("#kibitz-engine").addEventListener("change", (event) => {
+      applyConfig({ engine: event.target.value === "full" ? "full" : "lite" });
     });
 
     container.append(button, panel);
@@ -741,10 +766,13 @@
     }
     panel.querySelector("#kibitz-opp").checked = Boolean(config.showOpponent);
     panel.querySelector("#kibitz-color").value = config.myColor;
+    panel.querySelector("#kibitz-engine").value = config.engine === "full" ? "full" : "lite";
     const select = panel.querySelector("#kibitz-depth");
-    const depths = [8, 10, 12, 14];
-    if (!depths.includes(config.depth)) depths.push(config.depth);
-    if (select.options.length !== depths.length) {
+    const depths = [8, 10, 12, 14, 16, 18];
+    if (!depths.includes(config.depth) && config.depth >= 6) depths.push(config.depth);
+    depths.sort((a, b) => a - b);
+    const wanted = depths.join(",");
+    if ([...select.options].map((option) => option.value).join(",") !== wanted) {
       select.innerHTML = depths.map((d) => `<option value="${d}">${d}</option>`).join("");
     }
     select.value = String(config.depth);
@@ -805,6 +833,14 @@
     destroy: () => {
       observer?.disconnect();
       clearInterval(upkeepTimer);
+      if (storageListener) {
+        try {
+          chrome.storage.onChanged.removeListener(storageListener);
+        } catch {
+          // listener already gone
+        }
+        storageListener = null;
+      }
       boardEl = null;
       boardFenCache.revision = -1;
       document.querySelectorAll("svg.kibitz-overlay, .kibitz-toggle, .kibitz-panel").forEach((el) => el.remove());
@@ -814,6 +850,51 @@
   };
   Object.defineProperty(api, "config", { get: () => config });
   globalThis.__kibitzOverlay = api;
+
+  // Shared settings with the toolbar popup and other tabs. The tab's
+  // localStorage stays the fast local copy; chrome.storage is the sync bus.
+  function applyRemoteConfig(remote) {
+    if (!remote || typeof remote !== "object") return;
+    const next = { ...config, ...remote };
+    if (JSON.stringify(next) === JSON.stringify(config)) return;
+    config = next;
+    try {
+      localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+    } catch {
+      // storage denied
+    }
+    syncPanel();
+    globalThis.__kibitzDriver?.refresh?.();
+  }
+
+  const shared = sharedStorage();
+  if (shared && globalThis.chrome?.storage?.onChanged) {
+    const loaded = shared.get(CONFIG_STORAGE_KEY);
+    loaded
+      ?.then((data) => {
+        const remote = data?.[CONFIG_STORAGE_KEY];
+        if (remote && typeof remote === "object") {
+          applyRemoteConfig(remote);
+        } else {
+          // First run: move this tab's existing settings into shared storage.
+          try {
+            shared.set({ [CONFIG_STORAGE_KEY]: config });
+          } catch {
+            // storage unavailable
+          }
+        }
+      })
+      .catch(() => {});
+    storageListener = (changes, area) => {
+      if (area !== "local" || !changes[CONFIG_STORAGE_KEY]) return;
+      applyRemoteConfig(changes[CONFIG_STORAGE_KEY].newValue);
+    };
+    try {
+      chrome.storage.onChanged.addListener(storageListener);
+    } catch {
+      // listener unavailable
+    }
+  }
 
   return "kibitz overlay ready";
 })();
@@ -884,12 +965,13 @@
     return `${pieces}#${last}`;
   }
 
-  function requestHint(position, depth, multipv) {
+  function requestHint(position, depth, multipv, engine) {
     const params = new URLSearchParams();
     if (position.fen) params.set("fen", position.fen);
     else params.set("moves", position.moves.join(","));
     params.set("depth", String(depth));
     params.set("multipv", String(multipv));
+    params.set("engine", engine === "full" ? "full" : "lite");
     return fetch(`${API}?${params}`, {
       headers: {
         "x-kibitz-client": CLIENT,
@@ -945,10 +1027,11 @@
       }
     }
     const turn = clockTurn || turnOf(query);
+    const engine = config.engine === "full" ? "full" : "lite";
     document
       .querySelector("svg.kibitz-overlay")
       ?.setAttribute("data-kibitz-turn", `${turn}:${clockTurn ? "clock" : "board"}`);
-    const key = JSON.stringify([query, turn, config.multiPv, config.depth, config.showOpponent, config.myColor]);
+    const key = JSON.stringify([query, turn, config.multiPv, config.depth, config.showOpponent, config.myColor, engine]);
     if (key === lastKey) {
       // A repaint (page re-render, drag cleanup) can empty our svg without a
       // position change. Put the last hint back instead of going silent.
@@ -967,7 +1050,7 @@
     const quickDepth = Math.max(6, Math.min(QUICK_DEPTH, config.depth - 2));
     status("requesting");
     try {
-      const quick = await requestHint(query, quickDepth, config.multiPv);
+      const quick = await requestHint(query, quickDepth, config.multiPv, engine);
       if (id !== seq) return;
       if (quick.cancelled) {
         lastKey = "";
@@ -1007,7 +1090,7 @@
 
     if (quickDepth < config.depth) {
       try {
-        const full = await requestHint(query, config.depth, config.multiPv);
+        const full = await requestHint(query, config.depth, config.multiPv, engine);
         if (id !== seq) return;
         if (full.cancelled) return status("deep-cancelled");
         lastDrawn = full;

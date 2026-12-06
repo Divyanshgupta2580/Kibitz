@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kibitz</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="head">
+    <div class="mark" aria-hidden="true">K</div>
+    <div class="head-copy">
+      <h1>Kibitz</h1>
+      <p class="tagline">Local chess coach</p>
+    </div>
+    <span class="dot pending" id="status-dot" aria-hidden="true"></span>
+  </header>
+  <p class="status" id="status-text" role="status">Checking server</p>
+
+  <main>
+    <section class="group">
+      <h2>Engine</h2>
+      <div class="seg engine" role="group" aria-label="Engine build">
+        <button type="button" data-engine="lite"><span>Lite</span><small>fast</small></button>
+        <button type="button" data-engine="full"><span>Full</span><small>strong</small></button>
+      </div>
+      <p class="note" id="engine-note"></p>
+    </section>
+
+    <section class="group">
+      <h2>Coaching</h2>
+      <div class="row">
+        <span class="label">Top moves</span>
+        <div class="seg moves" role="group" aria-label="Number of moves shown">
+          <button type="button" data-n="1">1</button>
+          <button type="button" data-n="2">2</button>
+          <button type="button" data-n="3">3</button>
+          <button type="button" data-n="4">4</button>
+          <button type="button" data-n="5">5</button>
+        </div>
+      </div>
+      <label class="row" for="depth">
+        <span class="label">Depth</span>
+        <select id="depth">
+          <option value="8">8</option>
+          <option value="10">10</option>
+          <option value="12">12</option>
+          <option value="14">14</option>
+          <option value="16">16</option>
+          <option value="18">18</option>
+        </select>
+      </label>
+      <label class="row" for="color">
+        <span class="label">Coach</span>
+        <select id="color">
+          <option value="auto">Auto</option>
+          <option value="white">White</option>
+          <option value="black">Black</option>
+        </select>
+      </label>
+      <label class="row" for="opponent">
+        <span class="label">Opponent hints</span>
+        <input id="opponent" type="checkbox">
+      </label>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span id="version">Kibitz</span>
+    <a href="https://lichess.org/analysis" target="_blank" rel="noreferrer">Open analysis</a>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>
