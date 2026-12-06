@@ -2,6 +2,7 @@
 // that the lichess overlay calls.
 import http from "node:http";
 import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -16,7 +17,40 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT) || 4173;
 
 const ENGINE_BUILD = { lite: "lite-single", full: "single" };
+const MAIA_RATINGS = [1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900];
+const MAIA_DIR = process.env.KIBITZ_MAIA_DIR || path.join(root, "engines", "maia");
+const MAIA_WEIGHTS = Object.fromEntries(
+  MAIA_RATINGS.map((rating) => [`maia-${rating}`, path.join(MAIA_DIR, `maia-${rating}.pb.gz`)])
+);
+const LC0_PATH = process.env.KIBITZ_LC0 || path.join(root, "engines", "lc0", "build", "release", "lc0");
+const LC0_LIBS = process.env.KIBITZ_LC0_LIBS || path.join(root, "engines", "deps", "usr", "lib");
+const LC0_LIB = path.join(LC0_LIBS, "libopenblas.so.0");
 let engineKind = "lite";
+
+function isMaia(kind) {
+  return Boolean(MAIA_WEIGHTS[kind]);
+}
+
+function engineLabel(kind) {
+  if (isMaia(kind)) return `Maia ${kind.slice(5)}`;
+  return kind === "full" ? "Stockfish Full" : "Stockfish Lite";
+}
+
+function engineAvailable(kind) {
+  if (isMaia(kind)) {
+    return existsSync(LC0_PATH) && existsSync(LC0_LIB) && existsSync(MAIA_WEIGHTS[kind]);
+  }
+  try {
+    initStockfish.findEngine(ENGINE_BUILD[kind]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function servingReady() {
+  return engineReady && (!isMaia(engineKind) || maiaLoaded);
+}
 
 /* Stockfish, one search at a time */
 
@@ -30,6 +64,9 @@ let restartTimer = null;
 const engineQueue = [];
 let engineSearch = null;
 let engineReady = false;
+let maiaLoaded = false;
+let maiaWarmup = false;
+let warmupTimer = null;
 const clientSeq = new Map();
 const SEARCH_TIMEOUT_MS = 25000;
 
@@ -52,6 +89,8 @@ function scheduleRestart() {
 function failEngine() {
   engineReady = false;
   clearTimeout(readyTimer);
+  clearTimeout(warmupTimer);
+  maiaWarmup = false;
   if (engineSearch) {
     clearTimeout(engineSearch.timer);
     clearTimeout(engineSearch.killTimer);
@@ -64,32 +103,45 @@ function failEngine() {
 
 function startEngine() {
   engineReady = false;
+  maiaLoaded = false;
+  maiaWarmup = false;
   clearTimeout(readyTimer);
-  let enginePath;
-  try {
-    enginePath = initStockfish.findEngine(ENGINE_BUILD[engineKind]);
-  } catch (error) {
-    console.error(`engine ${engineKind} unavailable:`, error?.message || error);
-    if (engineKind !== "lite") {
-      engineKind = "lite";
-      try {
-        enginePath = initStockfish.findEngine(ENGINE_BUILD.lite);
-      } catch {
-        return;
-      }
-    } else {
-      return;
-    }
+  clearTimeout(warmupTimer);
+  if (!engineAvailable(engineKind)) {
+    console.error(`engine ${engineKind} unavailable - falling back to lite`);
+    engineKind = "lite";
+    if (!engineAvailable("lite")) return;
+  }
+  let command;
+  let args;
+  let env = process.env;
+  if (isMaia(engineKind)) {
+    command = LC0_PATH;
+    args = [
+      `--weights=${MAIA_WEIGHTS[engineKind]}`,
+      "--backend=blas",
+      "--threads=1",
+      "--minibatch-size=1",
+    ];
+    env = {
+      ...process.env,
+      LD_LIBRARY_PATH: [LC0_LIBS, process.env.LD_LIBRARY_PATH].filter(Boolean).join(":"),
+    };
+  } else {
+    command = process.execPath;
+    args = [initStockfish.findEngine(ENGINE_BUILD[engineKind])];
   }
   let stderrTail = "";
-  const proc = spawn(process.execPath, [enginePath], {
+  const proc = spawn(command, args, {
     stdio: "pipe",
+    env,
   });
   engineProcess = proc;
   readline.createInterface({ input: proc.stdout }).on("line", (line) => {
     if (proc === engineProcess) onEngineLine(line);
   });
   proc.stderr.on("data", (chunk) => {
+    if (proc !== engineProcess) return;
     stderrTail = (stderrTail + String(chunk)).slice(-4000);
   });
   proc.on("error", (error) => {
@@ -99,7 +151,7 @@ function startEngine() {
   });
   proc.on("exit", (code, signal) => {
     if (proc !== engineProcess) return;
-    console.error(`engine exited with code ${code} signal ${signal} - restarting`);
+    console.error(`engine ${engineKind} exited with code ${code} signal ${signal} - restarting`);
     const tail = stderrTail.replace(/\s+/g, " ").trim().slice(-600);
     if (tail) console.error("engine stderr tail:", tail);
     failEngine();
@@ -118,14 +170,13 @@ function startEngine() {
   sendEngine("uci");
 }
 
-// Switching builds means starting a different WASM engine. In-flight work is
+// Switching engines means starting a different process. In-flight work is
 // cancelled and the next request waits for the new engine to be ready.
 function switchEngine(kind) {
-  if (!ENGINE_BUILD[kind] || kind === engineKind) return engineKind;
-  try {
-    initStockfish.findEngine(ENGINE_BUILD[kind]);
-  } catch (error) {
-    console.error(`engine build ${kind} unavailable:`, error?.message || error);
+  if (kind === engineKind) return engineKind;
+  if (!isMaia(kind) && !ENGINE_BUILD[kind]) return engineKind;
+  if (!engineAvailable(kind)) {
+    console.error(`engine ${kind} unavailable`);
     return engineKind;
   }
   console.log(`switching engine to ${kind}`);
@@ -181,14 +232,38 @@ function onEngineLine(rawLine) {
   const line = String(rawLine).trim();
   if (process.env.KIBITZ_DEBUG) console.log("engine:", line);
   if (line === "uciok") {
-    sendEngine("setoption name Hash value 32");
+    if (isMaia(engineKind)) {
+      sendEngine("setoption name MultiPV value 3");
+    } else {
+      sendEngine("setoption name Hash value 32");
+    }
     sendEngine("isready");
     return;
   }
   if (line === "readyok") {
     engineReady = true;
     clearTimeout(readyTimer);
-    drainEngine();
+    if (isMaia(engineKind) && !maiaLoaded) {
+      // lc0 answers readyok before its network is ready; its very first
+      // search can return a garbage move. Run one search and discard it.
+      maiaWarmup = true;
+      sendEngine("setoption name MultiPV value 1");
+      sendEngine("position startpos");
+      sendEngine("go nodes 1");
+      clearTimeout(warmupTimer);
+      warmupTimer = setTimeout(() => {
+        if (maiaWarmup) {
+          console.error("Maia warmup timed out - restarting engine");
+          try {
+            engineProcess?.kill("SIGKILL");
+          } catch {
+            // already gone
+          }
+        }
+      }, 20000);
+    } else {
+      drainEngine();
+    }
     return;
   }
   if (line.startsWith("info ")) {
@@ -196,6 +271,13 @@ function onEngineLine(rawLine) {
     return;
   }
   if (line.startsWith("bestmove")) {
+    if (maiaWarmup) {
+      maiaWarmup = false;
+      maiaLoaded = true;
+      clearTimeout(warmupTimer);
+      drainEngine();
+      return;
+    }
     const search = engineSearch;
     engineSearch = null;
     if (search) {
@@ -236,14 +318,23 @@ function readEngineInfo(search, line) {
 
 function drainEngine() {
   if (!engineReady || engineSearch || !engineQueue.length) return;
+  if (isMaia(engineKind) && !maiaLoaded) return;
   engineSearch = engineQueue.shift();
   const search = engineSearch;
   if (process.env.KIBITZ_DEBUG) {
-    console.log(`go depth=${search.depth} multipv=${search.multipv} client=${search.client || "-"} seq=${search.seq}`);
+    console.log(
+      `go engine=${engineKind} depth=${search.depth} multipv=${search.multipv} client=${search.client || "-"} seq=${search.seq}`
+    );
   }
   sendEngine(`setoption name MultiPV value ${search.multipv}`);
   sendEngine(`position fen ${search.fen}`);
-  sendEngine(`go depth ${search.depth}`);
+  if (isMaia(engineKind)) {
+    // Maia is trained to play like a human at a fixed rating; one node is the
+    // intended operating point and depth does not apply.
+    sendEngine("go nodes 1");
+  } else {
+    sendEngine(`go depth ${search.depth}`);
+  }
   // Watchdog: an engine that stops answering must not block every later hint.
   search.timer = setTimeout(() => {
     if (engineSearch === search && !search.cancelled) {
@@ -367,7 +458,9 @@ async function buildHint(url, headers = {}) {
   }
 
   const engineParam = url.searchParams.get("engine");
-  if (engineParam === "lite" || engineParam === "full") switchEngine(engineParam);
+  if (engineParam && (ENGINE_BUILD[engineParam] || isMaia(engineParam))) {
+    switchEngine(engineParam);
+  }
 
   if (process.env.KIBITZ_DEBUG) console.log(`hint fen=${fen} engine=${engineKind}`);
   if (!playableFen(fen)) return { error: "invalid position" };
@@ -391,6 +484,7 @@ async function buildHint(url, headers = {}) {
     fen,
     turn,
     depth,
+    engine: engineKind,
     best: lines[0] ?? null,
     lines,
     eval: lines[0] ? { cp: lines[0].cp, mate: lines[0].mate, whitePovCp: lines[0].whitePovCp, whitePovMate: lines[0].whitePovMate, text: lines[0].text } : null,
@@ -477,7 +571,9 @@ const server = http.createServer(async (req, res) => {
       JSON.stringify({
         ok: true,
         engine: engineKind,
-        ready: engineReady,
+        label: engineLabel(engineKind),
+        family: isMaia(engineKind) ? "maia" : "stockfish",
+        ready: servingReady(),
         searching: Boolean(engineSearch),
         queued: engineQueue.length,
       })
@@ -485,11 +581,38 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (url.pathname === "/api/engines") {
+    const engines = [
+      { id: "lite", label: "Stockfish Lite", family: "stockfish", available: engineAvailable("lite") },
+      { id: "full", label: "Stockfish Full", family: "stockfish", available: engineAvailable("full") },
+      ...MAIA_RATINGS.map((rating) => ({
+        id: `maia-${rating}`,
+        label: `Maia ${rating}`,
+        family: "maia",
+        available: engineAvailable(`maia-${rating}`),
+      })),
+    ];
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify({ current: engineKind, engines }));
+    return;
+  }
+
   if (url.pathname === "/api/engine") {
     const name = url.searchParams.get("name");
-    if (name === "lite" || name === "full") switchEngine(name);
+    const valid = name && (ENGINE_BUILD[name] || isMaia(name));
+    const available = valid ? engineAvailable(name) : false;
+    if (valid && available) switchEngine(name);
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ engine: engineKind, ready: engineReady }));
+    res.end(
+      JSON.stringify({
+        engine: engineKind,
+        label: engineLabel(engineKind),
+        ready: servingReady(),
+        requested: name,
+        available,
+        switched: !valid || !available ? false : engineKind === name,
+      })
+    );
     return;
   }
 

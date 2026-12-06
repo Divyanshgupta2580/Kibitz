@@ -87,15 +87,34 @@ Settings live behind the "K" button on the board:
 
 - Top moves: 1 to 5 (default 3). Arrow 1 is the brightest and thickest, and
   the number badge tells the arrows apart.
-- Engine: Lite (small network, fast) or Full (the 95 MB network, stronger,
-  about 1s to load and roughly 600 MB of RAM).
+- Engine: Stockfish Lite (small network, fast), Stockfish Full (the 95 MB
+  network, stronger), or Maia 1100 to 1900 (human-like).
 - Opponent hints: off by default, so the board stays clean during their turn.
-- Depth: engine depth (default 12).
+- Depth: engine depth (default 12). Maia uses one node, so depth does not
+  apply there.
 - Coach: Auto, White or Black.
 
 The same settings are in the toolbar popup, which opens when you click the
 Kibitz icon. The popup, the K panel and every open tab sync through
 `chrome.storage`, and the chosen engine is switched on the local server.
+
+### Maia engines
+
+Maia is lc0 plus one network per rating, trained on human games. It gives
+human-like moves rather than engine-perfect ones. Set it up once:
+
+```
+npm run setup:maia
+```
+
+That downloads OpenBLAS into `engines/deps`, builds lc0 locally without
+root, and fetches the nine Maia networks into `engines/maia`. Then pick
+Maia 1500, or any rating from 1100 to 1900, in the toolbar popup or the K
+panel. The `engines/` folder is gitignored; the setup script recreates it.
+
+Maia runs at one node, which is the intended operating point, so the depth
+setting does not apply. The CPU backend uses the OpenBLAS copy in
+`engines/deps`.
 
 They are also available as an API, persisted in the tab's localStorage:
 
@@ -126,15 +145,17 @@ Open http://localhost:4173 after `npm start`.
 
 ```
 GET /api/health
-GET /api/engine?name=lite|full
-GET /api/hint?fen=<fen>&depth=12&multipv=3&engine=lite|full
-GET /api/hint?moves=e4,e5,Nf3&depth=12&multipv=3&engine=lite|full
+GET /api/engines
+GET /api/engine?name=lite|full|maia-1500
+GET /api/hint?fen=<fen>&depth=12&multipv=3&engine=lite|full|maia-1500
+GET /api/hint?moves=e4,e5,Nf3&depth=12&multipv=3&engine=lite|full|maia-1500
 ```
 
 It returns the FEN, side to move, and ranked lines with SAN, eval and the
-best move. `engine` selects the Lite or Full WASM build and switches the
-server's engine process if needed. `/api/health` reports the active engine
-and whether it is ready.
+best move. `engine` selects Stockfish Lite, Stockfish Full, or a Maia rating
+and switches the server's engine process if needed. `/api/health` reports
+the active engine and whether it is ready. `/api/engines` lists every engine
+and whether its files are installed.
 
 ## Layout
 

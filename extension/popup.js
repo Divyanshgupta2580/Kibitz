@@ -1,13 +1,14 @@
 (() => {
   const DEFAULTS = { engine: "lite", multiPv: 3, showOpponent: false, myColor: "auto", depth: 12 };
+  const MAIA_RATINGS = [1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900];
+  const ENGINE_LABEL = {
+    lite: "Stockfish Lite",
+    full: "Stockfish Full",
+    ...Object.fromEntries(MAIA_RATINGS.map((rating) => [`maia-${rating}`, `Maia ${rating}`])),
+  };
   const KEY = "kibitz.config";
   const PREVIEW_KEY = "kibitz.popup.preview";
   const API = "http://localhost:4173";
-  const ENGINE_LABEL = { lite: "Lite", full: "Full" };
-  const ENGINE_NOTE = {
-    lite: "Fast start, small network. Good for quick hints.",
-    full: "Stronger network. Adds a short load and more memory.",
-  };
 
   const storage = (() => {
     try {
@@ -20,7 +21,8 @@
   const $ = (id) => document.getElementById(id);
   const dot = $("status-dot");
   const statusText = $("status-text");
-  const engineNote = $("engine-note");
+  const engineSelect = $("engine");
+  const engineNoteEl = $("engine-note");
   const depthSelect = $("depth");
   const colorSelect = $("color");
   const opponentInput = $("opponent");
@@ -29,6 +31,18 @@
   let config = { ...DEFAULTS };
   let healthTimer = null;
   let ensuring = null;
+
+  const isMaia = (kind) => String(kind).startsWith("maia-");
+  const engineLabel = (kind) => ENGINE_LABEL[kind] || kind;
+
+  function engineNote(kind) {
+    if (kind === "lite") return "Fast start, small network. Good for quick hints.";
+    if (kind === "full") return "Stronger network. Adds a short load and more memory.";
+    if (isMaia(kind)) {
+      return `Human-like moves at ${String(kind).slice(5)} strength. Uses one node, so depth does not apply.`;
+    }
+    return "";
+  }
 
   function loadConfig() {
     if (storage) {
@@ -58,12 +72,10 @@
   }
 
   function render() {
-    for (const button of document.querySelectorAll("[data-engine]")) {
-      button.classList.toggle("on", button.dataset.engine === config.engine);
-    }
     for (const button of document.querySelectorAll("[data-n]")) {
       button.classList.toggle("on", Number(button.dataset.n) === config.multiPv);
     }
+    if (engineSelect.value !== config.engine) engineSelect.value = config.engine;
     if (![...depthSelect.options].some((option) => option.value === String(config.depth))) {
       const option = document.createElement("option");
       option.value = String(config.depth);
@@ -71,9 +83,12 @@
       depthSelect.append(option);
     }
     depthSelect.value = String(config.depth);
+    const maia = isMaia(config.engine);
+    depthSelect.disabled = maia;
+    depthSelect.title = maia ? "Maia uses one node; depth does not apply." : "";
     colorSelect.value = config.myColor;
     opponentInput.checked = Boolean(config.showOpponent);
-    engineNote.textContent = ENGINE_NOTE[config.engine] || "";
+    engineNoteEl.textContent = engineNote(config.engine);
     const manifest = globalThis.chrome?.runtime?.getManifest?.();
     versionLabel.textContent = manifest ? `v${manifest.version}` : "Preview";
   }
@@ -96,21 +111,44 @@
     }
   }
 
+  async function loadEngines() {
+    try {
+      const response = await fetch(`${API}/api/engines`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!response.ok) return;
+      const data = await response.json();
+      for (const item of data.engines || []) {
+        const option = engineSelect.querySelector(`option[value="${item.id}"]`);
+        if (!option) continue;
+        option.disabled = !item.available;
+        option.textContent = item.available ? item.label : `${item.label} (not installed)`;
+      }
+      if (engineSelect.selectedOptions[0]?.disabled) {
+        engineNoteEl.textContent = "That engine is not installed. Run npm run setup:maia.";
+      }
+    } catch {
+      // server offline, nothing to disable
+    }
+  }
+
   async function refreshHealth() {
     const data = await health();
     if (!data) {
       setStatus("offline", "Server offline. Run npm start.");
       return null;
     }
+    const label = data.label || engineLabel(data.engine);
     if (!data.ready) {
-      setStatus("pending", `Loading ${ENGINE_LABEL[data.engine] || data.engine} engine…`);
+      setStatus("pending", `Loading ${label}…`);
       return data;
     }
     if (data.engine !== config.engine) {
-      setStatus("pending", `Starting ${ENGINE_LABEL[config.engine]} engine…`);
+      setStatus("pending", `Starting ${engineLabel(config.engine)}…`);
       return data;
     }
-    setStatus("online", `${ENGINE_LABEL[data.engine] || data.engine} engine ready`);
+    setStatus("online", `${label} ready`);
     return data;
   }
 
@@ -126,7 +164,7 @@
   async function ensureEngine() {
     if (ensuring === config.engine) return;
     ensuring = config.engine;
-    setStatus("pending", `Starting ${ENGINE_LABEL[config.engine]} engine…`);
+    setStatus("pending", `Starting ${engineLabel(config.engine)}…`);
     try {
       await fetch(`${API}/api/engine?name=${encodeURIComponent(config.engine)}`, { cache: "no-store" });
     } catch {
@@ -145,9 +183,7 @@
   }
 
   function bind() {
-    for (const button of document.querySelectorAll("[data-engine]")) {
-      button.addEventListener("click", () => selectEngine(button.dataset.engine));
-    }
+    engineSelect.addEventListener("change", () => selectEngine(engineSelect.value));
     for (const button of document.querySelectorAll("[data-n]")) {
       button.addEventListener("click", () => {
         config.multiPv = Number(button.dataset.n);
@@ -185,6 +221,7 @@
     config = await loadConfig();
     render();
     bind();
+    await loadEngines();
     const data = await refreshHealth();
     if (data && (data.engine !== config.engine || !data.ready)) {
       ensuring = null;

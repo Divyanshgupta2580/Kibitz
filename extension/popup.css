@@ -121,6 +121,18 @@ h2 {
   grid-template-columns: 1fr 1fr;
 }
 
+.engine-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.engine-pick select {
+  width: 100%;
+  padding: 7px 8px;
+  font-size: 12px;
+}
+
 .seg button {
   appearance: none;
   border: 0;
@@ -203,6 +215,11 @@ select {
   border-radius: 5px;
   padding: 4px 6px;
   font: 500 11px system-ui, sans-serif;
+}
+
+select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 input[type="checkbox"] {

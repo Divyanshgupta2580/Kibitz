@@ -6,6 +6,7 @@
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "start": "node server.js",
+    "setup:maia": "bash scripts/setup-maia.sh",
     "build:ext": "node scripts/build-extension.mjs"
   },
   "keywords": [],

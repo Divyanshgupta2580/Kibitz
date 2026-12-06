@@ -6,7 +6,7 @@
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
   const CONFIG_STORAGE_KEY = "kibitz.config";
-  const BUILD = "0.5.0";
+  const BUILD = "0.6.0";
 
   globalThis.__kibitzOverlay?.destroy();
 
@@ -697,7 +697,19 @@
         ${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-n="${n}">${n}</button>`).join("")}
       </div></div>
       <div class="kibitz-row"><label for="kibitz-engine">Engine</label><select id="kibitz-engine">
-        <option value="lite">Lite (fast)</option><option value="full">Full (strong)</option>
+        <option value="lite">SF Lite</option>
+        <option value="full">SF Full</option>
+        <optgroup label="Maia">
+          <option value="maia-1100">Maia 1100</option>
+          <option value="maia-1200">Maia 1200</option>
+          <option value="maia-1300">Maia 1300</option>
+          <option value="maia-1400">Maia 1400</option>
+          <option value="maia-1500">Maia 1500</option>
+          <option value="maia-1600">Maia 1600</option>
+          <option value="maia-1700">Maia 1700</option>
+          <option value="maia-1800">Maia 1800</option>
+          <option value="maia-1900">Maia 1900</option>
+        </optgroup>
       </select></div>
       <div class="kibitz-row"><label for="kibitz-opp">Opponent hints</label><input id="kibitz-opp" type="checkbox"></div>
       <div class="kibitz-row"><label for="kibitz-color">Coach</label><select id="kibitz-color">
@@ -744,7 +756,7 @@
       if (Number.isFinite(depth) && depth >= 6) applyConfig({ depth });
     });
     panel.querySelector("#kibitz-engine").addEventListener("change", (event) => {
-      applyConfig({ engine: event.target.value === "full" ? "full" : "lite" });
+      applyConfig({ engine: event.target.value });
     });
 
     container.append(button, panel);
@@ -766,8 +778,11 @@
     }
     panel.querySelector("#kibitz-opp").checked = Boolean(config.showOpponent);
     panel.querySelector("#kibitz-color").value = config.myColor;
-    panel.querySelector("#kibitz-engine").value = config.engine === "full" ? "full" : "lite";
+    panel.querySelector("#kibitz-engine").value = config.engine || "lite";
+    const maia = String(config.engine || "").startsWith("maia-");
     const select = panel.querySelector("#kibitz-depth");
+    select.disabled = maia;
+    select.title = maia ? "Maia uses one node; depth does not apply" : "";
     const depths = [8, 10, 12, 14, 16, 18];
     if (!depths.includes(config.depth) && config.depth >= 6) depths.push(config.depth);
     depths.sort((a, b) => a - b);
@@ -971,7 +986,7 @@
     else params.set("moves", position.moves.join(","));
     params.set("depth", String(depth));
     params.set("multipv", String(multipv));
-    params.set("engine", engine === "full" ? "full" : "lite");
+    params.set("engine", engine);
     return fetch(`${API}?${params}`, {
       headers: {
         "x-kibitz-client": CLIENT,
@@ -1027,7 +1042,7 @@
       }
     }
     const turn = clockTurn || turnOf(query);
-    const engine = config.engine === "full" ? "full" : "lite";
+    const engine = typeof config.engine === "string" && config.engine ? config.engine : "lite";
     document
       .querySelector("svg.kibitz-overlay")
       ?.setAttribute("data-kibitz-turn", `${turn}:${clockTurn ? "clock" : "board"}`);

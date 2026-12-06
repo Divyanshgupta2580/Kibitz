@@ -70,7 +70,7 @@
     else params.set("moves", position.moves.join(","));
     params.set("depth", String(depth));
     params.set("multipv", String(multipv));
-    params.set("engine", engine === "full" ? "full" : "lite");
+    params.set("engine", engine);
     return fetch(`${API}?${params}`, {
       headers: {
         "x-kibitz-client": CLIENT,
@@ -126,7 +126,7 @@
       }
     }
     const turn = clockTurn || turnOf(query);
-    const engine = config.engine === "full" ? "full" : "lite";
+    const engine = typeof config.engine === "string" && config.engine ? config.engine : "lite";
     document
       .querySelector("svg.kibitz-overlay")
       ?.setAttribute("data-kibitz-turn", `${turn}:${clockTurn ? "clock" : "board"}`);

@@ -20,9 +20,25 @@
   <main>
     <section class="group">
       <h2>Engine</h2>
-      <div class="seg engine" role="group" aria-label="Engine build">
-        <button type="button" data-engine="lite"><span>Lite</span><small>fast</small></button>
-        <button type="button" data-engine="full"><span>Full</span><small>strong</small></button>
+      <div class="engine-pick">
+        <label class="label" for="engine">Engine</label>
+        <select id="engine">
+          <optgroup label="Stockfish">
+            <option value="lite">Stockfish Lite (fast)</option>
+            <option value="full">Stockfish Full (strong)</option>
+          </optgroup>
+          <optgroup label="Maia (human-like)">
+            <option value="maia-1100">Maia 1100</option>
+            <option value="maia-1200">Maia 1200</option>
+            <option value="maia-1300">Maia 1300</option>
+            <option value="maia-1400">Maia 1400</option>
+            <option value="maia-1500">Maia 1500</option>
+            <option value="maia-1600">Maia 1600</option>
+            <option value="maia-1700">Maia 1700</option>
+            <option value="maia-1800">Maia 1800</option>
+            <option value="maia-1900">Maia 1900</option>
+          </optgroup>
+        </select>
       </div>
       <p class="note" id="engine-note"></p>
     </section>
