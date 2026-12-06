@@ -1,241 +1,452 @@
 # Kibitz
 
-A friendly chess coach. It shows the engine's best moves as arrows, right on
-the board you're already playing on.
+A local chess coach for lichess and chess.com. It draws ranked best-move
+arrows over the real board, shows win odds, and runs the engines on your own
+machine.
 
-Two ways to use it:
+Use it for analysis, study, and unrated practice. Engine assistance in live
+rated games violates both sites' fair-play rules and can get your account
+closed.
 
-## 1. The lichess extension
+---
 
-The point of the project. You play a friendly game on lichess.org or
-chess.com; green numbered arrows show your best moves over the real board,
-and the engine runs on your machine.
+## What you get
 
-### Install (Helium / Chrome, one time)
+- Numbered green arrows for the top 1 to 5 moves, with matching chips.
+- Win odds and eval score in a draggable panel.
+- Stockfish Lite and Full, Maia 1 (1100 to 1900), and Maia 3 (5M, 23M, 79M).
+- Maia 3 rating, temperature, and Top P controls in the toolbar popup.
+- Separate board readers for lichess and chess.com.
+- Everything local: the server listens on `127.0.0.1:4173` and positions are
+  sent only to your local engine.
 
-The recommended path is the interactive installer:
+---
+
+## Quick start
+
+1. Run the interactive installer:
+
+   ```
+   ./scripts/setup.sh
+   ```
+
+2. Choose `1` for the standard setup, or `4` for everything including the
+   Maia engines.
+3. Load the extension when the script shows the browser steps.
+4. Start the server with option `6`, or run `npm start`.
+5. Open lichess or chess.com and allow local network access if the browser
+   asks.
+
+The setup script is the recommended path. It checks the machine, installs
+dependencies, builds both content scripts, and can add the Maia engines. It
+never uses root and does not load the extension for you, because that last
+step happens in the browser. `npm run setup` runs the same script.
+
+---
+
+## Requirements
+
+Core:
+
+- Linux (developed on EndeavourOS and Arch).
+- Node 18 or newer, with npm.
+- A Chromium browser such as Helium or Chrome.
+- Port `4173` free.
+- Network access for `npm install`.
+
+Optional Maia 1:
+
+- x86_64 CPU.
+- `git`, `curl`, `meson`, `ninja`, `g++`, `bsdtar`.
+- No root. The setup downloads the Arch OpenBLAS package into `engines/deps`
+  and builds lc0 locally.
+- About 900 MB of disk space during the build.
+
+Optional Maia 3:
+
+- `uv` is recommended. It creates a Python 3.12 environment.
+- Python 3.12, CPU PyTorch, and the `maia3` package.
+- About 4 GB free during setup, including the model cache.
+- No GPU required.
+
+The server itself is a small Node process. Engines are launched on demand and
+switched from the toolbar popup.
+
+---
+
+## Setup script
 
 ```
 ./scripts/setup.sh
 ```
 
-It checks Node, installs dependencies, builds both content scripts, and can
-add Maia 1 and Maia 3. It never needs root. The menu also has a Doctor, a
-server start option, and a guarded repair/reset path. Logs go to
-`/tmp/kibitz-setup-*.log`. Use `./scripts/setup.sh --help` for non-interactive
-flags.
+Menu:
 
-Manual fallback:
+```
+1   Standard setup      Node dependencies + extension
+2   Add Maia 1          lc0 + 9 human networks
+3   Add Maia 3          PyTorch + 5M / 23M / 79M
+4   Everything          standard + both Maia
+5   Doctor              inspect, change nothing
+6   Start server        http://localhost:4173
+7   Repair / reset      rebuild or clear engines
+0   Exit
+```
 
-1. Keep the coach server running: `npm start` (it hosts Stockfish).
-2. Open `chrome://extensions` and turn on Developer mode.
-3. Click "Load unpacked" and pick the `extension/` folder.
-4. Play on lichess or chess.com. A small "K" button appears on the board.
+It checks Node, npm, disk space, dependencies, generated scripts, the server
+port, Maia binaries, Python imports, and checkpoints. Failures print the tail
+of the command log. Logs are at `/tmp/kibitz-setup-*.log`.
 
-After editing `overlay.js` or `extension/driver.js`, rebuild with
-`npm run build:ext` and press the reload button on the extension card.
+Non-interactive flags:
 
-### If no arrows appear
+```
+--standard   Node dependencies and extension build
+--maia       Maia 1: lc0, OpenBLAS and 9 networks
+--maia3      Maia 3: CPU PyTorch and 5M/23M/79M checkpoints
+--all        all three of the above
+--verify     doctor, changes nothing
+--start      start the coach server
+--yes        accept setup prompts
+--force      reinstall Node dependencies and rebuild
+--no-color   plain output
+--help       usage
+```
 
-- Keep the server running: `npm start`.
-- Allow local network access when the browser asks ("Access other apps and
-  services on this device"). Without it the lichess page cannot reach
-  `localhost:4173`; the overlay then shows a `localhost blocked` chip.
-- The K panel shows the loaded build version. If it does not match what you
-  just built, reload the extension and refresh the tab.
+Example:
 
-### Performance notes
+```
+./scripts/setup.sh --all --yes --start
+```
 
-- The page mutates constantly (clocks, chat), so the overlay only reacts to
-  changes on the board itself, and caches board/FEN lookups between changes.
-- Each tab tags its hint requests with a client id and sequence number. A
-  newer request cancels the running search for that tab, so the engine always
-  works on the latest position.
-- Arrows are drawn at depth 8 first, then replaced by the configured depth.
-- Hint responses are cached by the browser and the server, so revisiting a
-  position is instant.
+The repair menu requires typing `reset` for destructive actions. The reset
+actions only remove paths under `engines/`.
 
-### Reliability
+---
 
-- The server rejects impossible positions before they reach Stockfish (the
-  WASM engine aborts on those), including adjacent kings and positions where
-  the side that just moved is still in check.
-- If the engine process does die, the server fails pending searches and
-  starts a fresh engine within about a second.
-- A search that stops answering is stopped by a watchdog instead of blocking
-  every later hint.
-- A mid-animation board read is never cached, so a move cannot leave the
-  overlay stuck on a half-moved position until a reload.
+## Manual setup
 
-### Moving the panel
+If you prefer to do it yourself:
 
-Drag the "K" button anywhere on the board; the settings panel follows it and
-the position is remembered. Clicking without dragging opens the panel.
+```
+npm install
+npm run build:ext
+npm start
+```
 
-The panel also shows win odds for the current analysis (lichess's
-winning-chances curve) plus the eval score, next to the usual settings.
+Then open `chrome://extensions`, turn on Developer mode, choose Load
+unpacked, and select the `extension/` folder.
 
-### Analysis vs live games
+After changing `overlay.js`, `extension/driver.js`, or the chess.com sources,
+run `npm run build:ext`, press reload on the Kibitz card, and refresh the
+site.
 
-On a live game the overlay coaches your side only (and the opponent's too if
-you turn that on). On analysis boards and finished-game review it coaches
-whoever is to move, since there is no "your turn" there.
+The standalone coach board is at http://localhost:4173 after `npm start`.
 
-In a live game the side to move comes from the running clock, which is more
-reliable than the last-move highlights. The coached side is remembered per
-game, so flipping the board does not silently switch who gets hints. The
-Coach setting can still force White or Black.
+---
 
-### How it fits together
+## Engines
 
-- `overlay.js` draws on the board: ranked green arrows with number badges,
-  a matching ranked list, the eval chip, and the settings panel. It reads the
-  shown position from the page (FEN field on analysis pages, the board's own
-  pieces and last-move squares on game pages).
-- `extension/driver.js` watches the board and asks the local server for a
-  hint whenever the position changes.
-- `server.js` hosts Stockfish (WASM in Node) behind `/api/hint`.
-- `extension/content.js` is generated: `overlay.js` + `driver.js`.
+| Engine | ID | Model | Notes |
+| --- | --- | --- | --- |
+| Stockfish Lite | `lite` | Small WASM NNUE | Fast, low memory, the default |
+| Stockfish Full | `full` | 95 MB WASM NNUE | Stronger, slower to load, about 600 MB RAM |
+| Maia 1 | `maia-1100` to `maia-1900` | lc0 + one network per rating | One node, human-like, about 110 MB RAM |
+| Maia 3 5M | `maia3-5m` | Chessformer 5M | Fast CPU transformer, rating-conditioned |
+| Maia 3 23M | `maia3-23m` | Chessformer 23M | Better accuracy, larger checkpoint |
+| Maia 3 79M | `maia3-79m` | Chessformer 79M | Best accuracy, about 600 MB RAM |
 
-Settings live behind the "K" button on the board:
+Stockfish uses the configured depth. Maia 1 uses one node, so depth does not
+apply. Maia 3 uses a single policy pass, so depth does not apply either.
 
-- Top moves: 1 to 5 (default 3). Arrow 1 is the brightest and thickest, and
-  the number badge tells the arrows apart.
-- Engine: Stockfish Lite (small network, fast), Stockfish Full (the 95 MB
-  network, stronger), Maia 1100 to 1900 (human-like), or Maia 3 5M / 23M /
-  79M (newer human-like transformer).
-- Opponent hints: off by default, so the board stays clean during their turn.
-- Depth: engine depth (default 12). Maia 1 uses one node and Maia 3 uses a
-  fixed policy pass, so depth does not apply there.
-- Coach: Auto, White or Black.
+The engine can be changed while a game is open. Switching between Stockfish,
+Maia 1, and Maia 3 restarts the engine process. Changing Maia 3 rating,
+temperature, or Top P takes effect on the next hint without a restart.
 
-The same settings are in the toolbar popup, which opens when you click the
-Kibitz icon. The popup, the K panel and every open tab sync through
-`chrome.storage`, and the chosen engine is switched on the local server.
+---
 
-### chess.com
+## Settings
 
-chess.com has a separate content script built from
-`extension/chesscom-overlay.js` and `extension/chesscom-driver.js`, so the
-site logic stays isolated from lichess. It reads the `wc-chess-board` piece
-classes and the chess.com move list for the side to move and en passant.
+Open the toolbar popup, or the `K` button on the board.
 
-Every feature is the same: numbered arrows, odds, draggable K panel, engine
-selection including Maia 3 ratings, opponent hints, coach color and depth.
-Live chess.com games coach your side; analysis pages coach whoever is to
-move. If the browser asks for local network access on chess.com, allow it so
-the page can reach the local server.
+- Top moves: 1 to 5.
+- Engine: Stockfish Lite or Full, a Maia 1 rating, or a Maia 3 model.
+- Depth: 8 to 18 for Stockfish.
+- Coach: Auto, White, or Black.
+- Opponent hints: off by default.
+- Maia 3 rating: 600 to 2600.
+- Maia 3 Temperature: 0, 0.5, 1.0, 1.5.
+- Maia 3 Top P: 1.0, 0.95, 0.9, 0.8.
 
-### Maia engines
+The popup, the K panel, and every open tab share settings through
+`chrome.storage`. Dragging the K button moves the panel and the position is
+remembered.
 
-Maia is lc0 plus one network per rating, trained on human games. It gives
-human-like moves rather than engine-perfect ones. Set it up once:
+Settings are also available from the page console:
+
+```js
+__kibitzOverlay.configure({
+  engine: "maia3-5m",
+  maia3Elo: 1800,
+  maia3Temp: 0,
+  maia3TopP: 0.9,
+  multiPv: 3,
+  showOpponent: false,
+  myColor: "auto",
+  depth: 12,
+});
+```
+
+`myColor` defaults to `"auto"`, which follows the board orientation or the
+remembered color for the current game.
+
+---
+
+## Maia 1
+
+Maia 1 is lc0 plus one human-trained network per rating from 1100 to 1900.
+Set it up once:
 
 ```
 npm run setup:maia
 ```
 
-That downloads OpenBLAS into `engines/deps`, builds lc0 locally without
-root, and fetches the nine Maia networks into `engines/maia`. Then pick
-Maia 1500, or any rating from 1100 to 1900, in the toolbar popup or the K
-panel. The `engines/` folder is gitignored; the setup script recreates it.
+or choose option `2` in the setup menu.
 
-Maia runs at one node, which is the intended operating point, so the depth
-setting does not apply. The CPU backend uses the OpenBLAS copy in
-`engines/deps`.
+This downloads OpenBLAS into `engines/deps`, clones and builds lc0 in
+`engines/lc0`, and fetches the nine networks into `engines/maia`. The
+`engines/` folder is gitignored and reproducible.
 
-### Maia 3
+Maia 1 runs at one node, which is its intended operating point. Results are
+deterministic and human-like. Its eval scores are not a Stockfish search.
 
-Maia 3 is a rating-conditioned transformer from the same lab. It predicts
-human moves for a chosen rating and runs through a small Python/PyTorch UCI
-engine. Set it up once:
+---
+
+## Maia 3
+
+Maia 3 is a rating-conditioned Chessformer from the same lab, running through
+a small Python and PyTorch UCI engine. Set it up once:
 
 ```
 npm run setup:maia3
 ```
 
+or choose option `3` in the setup menu.
+
 This creates a Python 3.12 venv in `engines/maia3-venv`, installs CPU
-PyTorch and the maia3 package, and caches the 5M, 23M and 79M checkpoints in
-`engines/maia3-hf`. Then choose Maia 3 5M, 23M or 79M in the popup or K
-panel and set the Maia 3 rating from 600 to 2600. Depth does not apply.
+PyTorch and the `maia3` package, and caches the 5M, 23M, and 79M checkpoints
+in `engines/maia3-hf`.
 
-The 5M model is the fastest on CPU; 79M is the most accurate. Maia 3 uses
-the current position, with its transformer history padded by that position,
-because live lichess boards do not expose the full move list. Analysis pages
-use the FEN field. Its eval chip is derived from the model's WDL head, not a
-search evaluation, so treat it as a human-outcome estimate rather than a
-Stockfish score.
+The 5M model is the fastest on CPU. The 79M model is the most accurate. A
+model load takes about two seconds on this machine; hints are usually under
+half a second.
 
-The toolbar popup also exposes Maia 3 sampling:
+Maia 3's eval chip comes from its WDL head, not a search. It is a
+human-outcome estimate, not a Stockfish centipawn score. The engine receives
+the current FEN, so its transformer history is padded with the current
+position rather than the full game history.
 
-- Temperature: 0 is deterministic and picks the most likely human move.
-  Above 0 samples from the policy, so the primary arrow can vary.
-- Top P: nucleus sampling. It keeps the smallest set of moves whose
-  probabilities add up to P, then samples from that set. Lower values cut
-  the unlikely tail; 1.0 keeps every move. It only applies when temperature
-  is above 0.
+### Sampling
 
-Changing either setting takes effect on the next hint without restarting the
-engine. When temperature is above 0, the sampled move becomes the primary
-arrow, and the remaining arrows are the top policy alternatives.
+Temperature and Top P only apply to Maia 3.
 
-They are also available as an API, persisted in the tab's localStorage:
+- Temperature `0` is argmax and deterministic.
+- Above `0`, Maia 3 samples a move from its policy.
+- Top P keeps the smallest set of moves whose probabilities add up to P,
+  renormalizes, and samples from that set. `1.0` keeps all moves. Lower
+  values cut the unlikely tail. It only matters when temperature is above 0.
+- When sampling, the sampled move becomes the primary arrow. The remaining
+  arrows are the top policy alternatives. If the sample fell outside the
+  MultiPV list, it is added with a `·` score.
 
-```js
-__kibitzOverlay.configure({ multiPv: 2, showOpponent: true, depth: 10, engine: "full" })
-```
+---
 
-`myColor` defaults to `"auto"`, which follows the board orientation (i.e.
-your color in a game).
+## chess.com
 
-### The no-install alternative
+chess.com uses a separate content script built from
+`extension/chesscom-overlay.js` and `extension/chesscom-driver.js`. The
+lichess code stays untouched.
 
-The same overlay can be injected into a lichess tab through opencode browse
-without the extension. The catch: it disappears on reload. The extension is
-the version that stays.
+The adapter reads:
 
-## 2. The standalone coach board
+- Piece classes such as `wp` and `bk`, plus `square-54` coordinates.
+- The chess.com move list for the side to move and completed moves.
+- Last-move highlights for en passant.
 
-A local board for playing a friend on one screen, with the same engine
-feedback: best-move arrow, move verdicts (Best, Good, Inaccuracy, Mistake,
-Blunder), eval rail and notation.
+Live games coach your side only. Analysis and review pages coach whoever is
+to move. Bot games work. Board and piece themes do not break the reader,
+because it uses DOM classes rather than colors.
 
-Open http://localhost:4173 after `npm start`.
+If the browser asks for local network access on chess.com, allow it so the
+content script can reach `localhost:4173`.
 
-## The hint API
+---
 
-`server.js` also hosts Stockfish (WASM, in Node) behind:
+## Live games vs analysis
+
+On lichess, the side to move in a live game comes from the running clock. On
+chess.com, it comes from the move list. On analysis and finished-game review
+pages, Kibitz coaches whoever is to move.
+
+The coached color is remembered per game on lichess, and per `/game/` URL on
+chess.com. That way flipping the board does not silently change who gets
+hints. Bot games on chess.com follow the current board orientation, since the
+bot page reuses the same URL. The Coach setting can always force White or
+Black.
+
+---
+
+## Reliability and performance
+
+- The overlay only reacts to board and move-list changes, not clocks or chat.
+- Moves and drags are allowed to settle before a position is read.
+- A transient or mid-animation read is never cached.
+- Navigation to a new game or analysis board resets the position state.
+- Each tab tags its hints with a client id and sequence number. A newer
+  request cancels the older search for that tab.
+- Impossible positions are rejected before they reach an engine, including
+  adjacent kings and a side that just moved still in check.
+- A crashed engine is restarted automatically, and a hung search is stopped
+  by a watchdog.
+- Hint responses are cached by the browser and the server.
+
+The server binds `127.0.0.1` only. Model downloads during setup come from
+GitHub and Hugging Face; game positions never leave the machine.
+
+---
+
+## Troubleshooting
+
+No arrows:
+
+1. Make sure the server is running: `npm start`, or option `6` in the setup
+   script.
+2. Check the K panel or popup version. If it does not match the build, reload
+   the Kibitz card and refresh the site.
+3. Allow local network access for lichess and chess.com.
+4. Check the server status with `./scripts/setup.sh --verify`.
+
+`localhost blocked` chip:
+
+The page could not reach `127.0.0.1:4173`. Allow local network access, and
+make sure the server is running.
+
+Port 4173 is busy:
+
+Another program owns the port. Find it with `ss -ltnp | grep 4173`. The
+extension expects `4173`, so stop the other program or restart your machine's
+service.
+
+Maia 1 does not start:
+
+- Check `libgfortran.so.5` is installed. On Arch: `sudo pacman -S gcc-fortran`.
+- Run option `7`, reset Maia 1, and install again.
+- The build log is at `/tmp/kibitz-setup-*.log`.
+
+Maia 3 does not start:
+
+- Run `./scripts/setup.sh --verify` to check the Python environment and
+  checkpoints.
+- The first use of 23M or 79M can download a checkpoint. The setup caches all
+  three, so this normally does not happen.
+- If the venv is broken, use option `7` to reset Maia 3 and install again.
+
+Extension changes do not appear:
+
+Content scripts are cached until the extension reloads. Reload the Kibitz
+card, then refresh every open lichess and chess.com tab.
+
+Server code changes do not appear:
+
+Restart `node server.js`. The setup script can start it and prints the PID and
+log path.
+
+---
+
+## Hint API
 
 ```
 GET /api/health
 GET /api/engines
 GET /api/engine?name=lite|full|maia-1500|maia3-5m
-GET /api/hint?fen=<fen>&depth=12&multipv=3&engine=lite|full|maia-1500|maia3-5m&elo=1500&temperature=0&topP=1
-GET /api/hint?moves=e4,e5,Nf3&depth=12&multipv=3&engine=lite|full|maia-1500|maia3-5m&elo=1500&temperature=0&topP=1
+GET /api/hint?fen=<fen>&depth=12&multipv=3&engine=lite
+GET /api/hint?moves=e4,e5,Nf3&depth=12&multipv=3&engine=maia3-5m&elo=1500&temperature=0&topP=1
 ```
 
-It returns the FEN, side to move, and ranked lines with SAN, eval and the
-best move. `engine` selects Stockfish Lite, Stockfish Full, a Maia 1 rating,
-or a Maia 3 model, and switches the server's engine process if needed.
-`elo` sets the Maia 3 rating (Maia 1 and Stockfish ignore it). `/api/health`
-reports the active engine and whether it is ready. `/api/engines` lists every
-engine and whether its files are installed.
+`engine` accepts `lite`, `full`, `maia-1100` through `maia-1900`, and
+`maia3-5m`, `maia3-23m`, or `maia3-79m`. `elo` applies to Maia 3.
+`temperature` and `topP` apply to Maia 3. `/api/health` reports the active
+engine and readiness. `/api/engines` lists every engine and whether its files
+are installed.
+
+The response includes the FEN, side to move, the best line, ranked lines with
+SAN, UCI, eval, and the engine id.
+
+---
+
+## Standalone coach board
+
+Open http://localhost:4173 after `npm start` for a local board with best-move
+arrows, move verdicts (Best, Good, Inaccuracy, Mistake, Blunder), an eval
+rail, and notation. It is separate from the browser extension.
+
+---
+
+## The no-install alternative
+
+The lichess overlay can also be injected through opencode browse without the
+extension. It disappears on reload. The extension is the version that stays,
+and it also supports chess.com.
+
+---
 
 ## Layout
 
-- `server.js` - static files + Stockfish hint API
-- `overlay.js` - lichess board overlay: position reading, arrows, settings
-- `extension/` - the MV3 extension (`manifest.json`, `driver.js`, generated `content.js`)
-- `extension/chesscom-overlay.js`, `extension/chesscom-driver.js` - chess.com adapter, built into `chesscom-content.js`
-- `extension/popup.html`, `popup.css`, `popup.js` - the toolbar popup
-- `extension/icons/` - toolbar and store icons
-- `scripts/build-extension.mjs` - concatenates `overlay.js` + `driver.js`
-- `coach.js` - in-page Stockfish worker + auto-update loop (no-install injection)
-- `app.js`, `index.html`, `styles.css`, `engine.js` - the standalone coach board
+- `server.js` - static server and hint API; launches Stockfish, lc0, and the
+  Maia 3 Python engine on demand.
+- `overlay.js` - lichess overlay: position reading, arrows, settings.
+- `extension/driver.js` - lichess board watcher and hint requests.
+- `extension/content.js` - generated from `overlay.js` and `driver.js`.
+- `extension/chesscom-overlay.js` - chess.com overlay and position reader.
+- `extension/chesscom-driver.js` - chess.com board watcher.
+- `extension/chesscom-content.js` - generated chess.com content script.
+- `extension/manifest.json` - MV3 manifest for both sites.
+- `extension/popup.html`, `popup.css`, `popup.js` - toolbar popup.
+- `extension/icons/` - toolbar and store icons.
+- `scripts/build-extension.mjs` - builds both content scripts.
+- `scripts/setup.sh` - interactive installer and doctor.
+- `scripts/setup-maia.sh` - lc0 and Maia 1 setup.
+- `scripts/setup-maia3.sh` - Python and Maia 3 setup.
+- `engines/` - local engine builds and networks, gitignored.
+- `coach.js` - in-page Stockfish worker for the no-install variant.
+- `app.js`, `index.html`, `styles.css`, `engine.js` - standalone coach board.
 
-## Good next steps
+---
 
-- Verdict for your own moves on lichess too (not just the best-move arrows).
-- Play against the coach at a reduced skill level.
-- Explain why a move is bad (pin, hanging piece, missed tactic).
-- Save or export the game as PGN.
+## Development
+
+After changing the overlay or a driver:
+
+```
+npm run build:ext
+```
+
+That writes `extension/content.js` and `extension/chesscom-content.js`. Reload
+the extension and refresh the site.
+
+The setup scripts are idempotent. The doctor changes nothing and is safe to
+run at any time:
+
+```
+./scripts/setup.sh --verify
+```
+
+---
+
+## Next steps
+
+- Move verdicts for your own moves on lichess and chess.com.
+- A hotkey to hide the overlay.
+- A one-line reason for the top move (capture, check, fork, hanging piece).
+- Low-time mode that reduces depth automatically.
+- Threat hints for the opponent's best reply.
+- Copy FEN and open the position in analysis.
