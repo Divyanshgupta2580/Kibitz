@@ -13,10 +13,24 @@ and the engine runs on your machine.
 
 ### Install (Helium / Chrome, one time)
 
+The recommended path is the interactive installer:
+
+```
+./scripts/setup.sh
+```
+
+It checks Node, installs dependencies, builds both content scripts, and can
+add Maia 1 and Maia 3. It never needs root. The menu also has a Doctor, a
+server start option, and a guarded repair/reset path. Logs go to
+`/tmp/kibitz-setup-*.log`. Use `./scripts/setup.sh --help` for non-interactive
+flags.
+
+Manual fallback:
+
 1. Keep the coach server running: `npm start` (it hosts Stockfish).
 2. Open `chrome://extensions` and turn on Developer mode.
 3. Click "Load unpacked" and pick the `extension/` folder.
-4. Play on lichess. A small "K" button appears on the board.
+4. Play on lichess or chess.com. A small "K" button appears on the board.
 
 After editing `overlay.js` or `extension/driver.js`, rebuild with
 `npm run build:ext` and press the reload button on the extension card.

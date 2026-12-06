@@ -8,7 +8,8 @@
     "start": "node server.js",
     "setup:maia": "bash scripts/setup-maia.sh",
     "build:ext": "node scripts/build-extension.mjs",
-    "setup:maia3": "bash scripts/setup-maia3.sh"
+    "setup:maia3": "bash scripts/setup-maia3.sh",
+    "setup": "bash scripts/setup.sh"
   },
   "keywords": [],
   "type": "module",
