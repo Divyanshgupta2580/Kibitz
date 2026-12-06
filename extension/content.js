@@ -5,7 +5,7 @@
 (() => {
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
-  const BUILD = "0.2.2";
+  const BUILD = "0.3.0";
 
   globalThis.__kibitzOverlay?.destroy();
 
@@ -18,16 +18,38 @@
   }
 
   let observer = null;
+  let boardEl = null;
+  let boardRevision = 0;
+  let upkeepTimer = null;
+  const boardFenCache = { revision: -1, fen: null };
 
   function findBoard() {
+    if (boardEl?.isConnected) return boardEl;
     const boards = [...document.querySelectorAll("cg-board")];
-    if (!boards.length) return null;
+    if (!boards.length) {
+      boardEl = null;
+      return null;
+    }
     boards.sort((a, b) => {
       const ra = a.getBoundingClientRect();
       const rb = b.getBoundingClientRect();
       return rb.width * rb.height - ra.width * ra.height;
     });
-    return boards[0];
+    boardEl = boards[0];
+    return boardEl;
+  }
+
+  // Lichess mutates the page constantly (clocks, chat, ratings), so only
+  // board-related changes are worth reacting to.
+  function boardMutation(record) {
+    const target = record.target;
+    const element = target.nodeType === 1 ? target : target.parentElement;
+    if (element?.closest?.("cg-board, .cg-wrap")) return true;
+    if (element === document.body || element?.id === "main-wrap") return true;
+    for (const node of record.addedNodes || []) {
+      if (node.nodeType === 1 && (node.matches?.("cg-board, .cg-wrap") || node.querySelector?.("cg-board"))) return true;
+    }
+    return false;
   }
 
   function isFlipped(board) {
@@ -330,7 +352,12 @@
     if (fen) return { fen };
     const board = findBoard();
     if (board) {
-      const boardFen = readBoardFen(board);
+      let boardFen = boardFenCache.revision === boardRevision ? boardFenCache.fen : undefined;
+      if (boardFen === undefined) {
+        boardFen = readBoardFen(board);
+        boardFenCache.revision = boardRevision;
+        boardFenCache.fen = boardFen;
+      }
       if (boardFen) return { fen: boardFen };
     }
     const moves = readMoves();
@@ -481,13 +508,29 @@
     select.value = String(config.depth);
   }
 
-  observer = new MutationObserver(() => {
+  observer = new MutationObserver((records) => {
+    if (!records.some(boardMutation)) return;
+    boardRevision++;
     const board = findBoard();
     if (!board) return;
     ensureSvg(board.parentElement);
     ensureUi(board.parentElement);
   });
   observer.observe(document.body, { childList: true, subtree: true });
+
+  // Safety net for SPA navigation: if the board was swapped without a
+  // mutation we recognised, re-attach within a second.
+  upkeepTimer = setInterval(() => {
+    const board = findBoard();
+    if (!board) return;
+    if (
+      !board.parentElement.querySelector(":scope > svg.kibitz-overlay") ||
+      !board.parentElement.querySelector(":scope > .kibitz-toggle")
+    ) {
+      ensureSvg(board.parentElement);
+      ensureUi(board.parentElement);
+    }
+  }, 1000);
 
   const initialBoard = findBoard();
   if (initialBoard) {
@@ -507,6 +550,9 @@
     },
     destroy: () => {
       observer?.disconnect();
+      clearInterval(upkeepTimer);
+      boardEl = null;
+      boardFenCache.revision = -1;
       document.querySelectorAll("svg.kibitz-overlay, .kibitz-toggle, .kibitz-panel").forEach((el) => el.remove());
       document.getElementById(STYLE_ID)?.remove();
       delete globalThis.__kibitzOverlay;
@@ -522,10 +568,13 @@
 // Concatenated after overlay.js into content.js by scripts/build-extension.mjs.
 (() => {
   const API = "http://localhost:4173/api/hint";
+  const CLIENT = crypto.randomUUID();
+  const QUICK_DEPTH = 8;
 
   let lastKey = "";
   let timer = null;
   let seq = 0;
+  let requestSeq = 0;
   let warnedOffline = false;
 
   // Debug breadcrumb readable from the page DOM, so the running content
@@ -539,9 +588,41 @@
     return position.moves.length % 2 === 0 ? "w" : "b";
   }
 
+  // Lichess mutates the page constantly (clocks, chat, ratings), so only
+  // board-related changes are worth reacting to.
+  function boardMutation(record) {
+    const target = record.target;
+    const element = target.nodeType === 1 ? target : target.parentElement;
+    if (element?.closest?.("cg-board, .cg-wrap")) return true;
+    if (element === document.body || element?.id === "main-wrap") return true;
+    for (const node of record.addedNodes || []) {
+      if (node.nodeType === 1 && (node.matches?.("cg-board, .cg-wrap") || node.querySelector?.("cg-board"))) return true;
+    }
+    return false;
+  }
+
+  function requestHint(position, depth, multipv) {
+    const params = new URLSearchParams();
+    if (position.fen) params.set("fen", position.fen);
+    else params.set("moves", position.moves.join(","));
+    params.set("depth", String(depth));
+    params.set("multipv", String(multipv));
+    return fetch(`${API}?${params}`, {
+      headers: {
+        "x-kibitz-client": CLIENT,
+        "x-kibitz-seq": String(++requestSeq),
+      },
+      signal: AbortSignal.timeout(15000),
+    }).then((response) => {
+      if (!response.ok) throw new Error(`hint ${response.status}`);
+      return response.json();
+    });
+  }
+
   async function tick() {
     const overlay = globalThis.__kibitzOverlay;
     if (!overlay) return status("no-overlay");
+    if (document.hidden) return status("hidden");
 
     const config = overlay.config;
     const position = overlay.position();
@@ -561,23 +642,15 @@
       return status("opponent-turn");
     }
 
-    const params = new URLSearchParams();
-    if (position.fen) params.set("fen", position.fen);
-    else params.set("moves", position.moves.join(","));
-    params.set("depth", String(config.depth));
-    params.set("multipv", String(config.multiPv));
-
     const id = ++seq;
+    const quickDepth = Math.max(6, Math.min(QUICK_DEPTH, config.depth - 2));
     status("requesting");
     try {
-      const response = await fetch(`${API}?${params}`, { cache: "no-store", signal: AbortSignal.timeout(6000) });
-      if (id !== seq) return;
-      if (!response.ok) throw new Error(`hint ${response.status}`);
-      const data = await response.json();
+      const quick = await requestHint(position, quickDepth, config.multiPv);
       if (id !== seq) return;
       warnedOffline = false;
-      overlay.draw(data);
-      status(`drawn:${data.lines?.length ?? 1}`);
+      overlay.draw(quick);
+      status(`drawn-quick:${quick.lines?.length ?? 1}`);
     } catch (error) {
       if (id !== seq) return;
       overlay.clear();
@@ -587,6 +660,19 @@
         warnedOffline = true;
         console.warn("Kibitz: hint server unreachable. Is `npm start` running on localhost:4173, and is localhost access allowed for lichess.org?");
       }
+      return;
+    }
+
+    if (quickDepth < config.depth) {
+      try {
+        const full = await requestHint(position, config.depth, config.multiPv);
+        if (id !== seq) return;
+        overlay.draw(full);
+        status(`drawn:${full.lines?.length ?? 1}`);
+      } catch (error) {
+        // keep the quick arrows rather than clearing them
+        status(`deep-failed:${String(error?.name || error).slice(0, 40)}`);
+      }
     }
   }
 
@@ -595,10 +681,16 @@
     timer = setTimeout(tick, 150);
   }
 
-  new MutationObserver(schedule).observe(document.body, {
+  new MutationObserver((records) => {
+    if (records.some(boardMutation)) schedule();
+  }).observe(document.body, {
     childList: true,
     subtree: true,
     characterData: true,
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) schedule();
   });
 
   globalThis.__kibitzDriver = {

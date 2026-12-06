@@ -4,7 +4,7 @@
 (() => {
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
-  const BUILD = "0.2.2";
+  const BUILD = "0.3.0";
 
   globalThis.__kibitzOverlay?.destroy();
 
@@ -17,16 +17,38 @@
   }
 
   let observer = null;
+  let boardEl = null;
+  let boardRevision = 0;
+  let upkeepTimer = null;
+  const boardFenCache = { revision: -1, fen: null };
 
   function findBoard() {
+    if (boardEl?.isConnected) return boardEl;
     const boards = [...document.querySelectorAll("cg-board")];
-    if (!boards.length) return null;
+    if (!boards.length) {
+      boardEl = null;
+      return null;
+    }
     boards.sort((a, b) => {
       const ra = a.getBoundingClientRect();
       const rb = b.getBoundingClientRect();
       return rb.width * rb.height - ra.width * ra.height;
     });
-    return boards[0];
+    boardEl = boards[0];
+    return boardEl;
+  }
+
+  // Lichess mutates the page constantly (clocks, chat, ratings), so only
+  // board-related changes are worth reacting to.
+  function boardMutation(record) {
+    const target = record.target;
+    const element = target.nodeType === 1 ? target : target.parentElement;
+    if (element?.closest?.("cg-board, .cg-wrap")) return true;
+    if (element === document.body || element?.id === "main-wrap") return true;
+    for (const node of record.addedNodes || []) {
+      if (node.nodeType === 1 && (node.matches?.("cg-board, .cg-wrap") || node.querySelector?.("cg-board"))) return true;
+    }
+    return false;
   }
 
   function isFlipped(board) {
@@ -329,7 +351,12 @@
     if (fen) return { fen };
     const board = findBoard();
     if (board) {
-      const boardFen = readBoardFen(board);
+      let boardFen = boardFenCache.revision === boardRevision ? boardFenCache.fen : undefined;
+      if (boardFen === undefined) {
+        boardFen = readBoardFen(board);
+        boardFenCache.revision = boardRevision;
+        boardFenCache.fen = boardFen;
+      }
       if (boardFen) return { fen: boardFen };
     }
     const moves = readMoves();
@@ -480,13 +507,29 @@
     select.value = String(config.depth);
   }
 
-  observer = new MutationObserver(() => {
+  observer = new MutationObserver((records) => {
+    if (!records.some(boardMutation)) return;
+    boardRevision++;
     const board = findBoard();
     if (!board) return;
     ensureSvg(board.parentElement);
     ensureUi(board.parentElement);
   });
   observer.observe(document.body, { childList: true, subtree: true });
+
+  // Safety net for SPA navigation: if the board was swapped without a
+  // mutation we recognised, re-attach within a second.
+  upkeepTimer = setInterval(() => {
+    const board = findBoard();
+    if (!board) return;
+    if (
+      !board.parentElement.querySelector(":scope > svg.kibitz-overlay") ||
+      !board.parentElement.querySelector(":scope > .kibitz-toggle")
+    ) {
+      ensureSvg(board.parentElement);
+      ensureUi(board.parentElement);
+    }
+  }, 1000);
 
   const initialBoard = findBoard();
   if (initialBoard) {
@@ -506,6 +549,9 @@
     },
     destroy: () => {
       observer?.disconnect();
+      clearInterval(upkeepTimer);
+      boardEl = null;
+      boardFenCache.revision = -1;
       document.querySelectorAll("svg.kibitz-overlay, .kibitz-toggle, .kibitz-panel").forEach((el) => el.remove());
       document.getElementById(STYLE_ID)?.remove();
       delete globalThis.__kibitzOverlay;
