@@ -1,10 +1,13 @@
 (() => {
-  const DEFAULTS = { engine: "lite", multiPv: 3, showOpponent: false, myColor: "auto", depth: 12 };
+  const DEFAULTS = { engine: "lite", multiPv: 3, showOpponent: false, myColor: "auto", depth: 12, maia3Elo: 1500 };
   const MAIA_RATINGS = [1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900];
   const ENGINE_LABEL = {
     lite: "Stockfish Lite",
     full: "Stockfish Full",
     ...Object.fromEntries(MAIA_RATINGS.map((rating) => [`maia-${rating}`, `Maia ${rating}`])),
+    "maia3-5m": "Maia 3 5M",
+    "maia3-23m": "Maia 3 23M",
+    "maia3-79m": "Maia 3 79M",
   };
   const KEY = "kibitz.config";
   const PREVIEW_KEY = "kibitz.popup.preview";
@@ -23,6 +26,8 @@
   const statusText = $("status-text");
   const engineSelect = $("engine");
   const engineNoteEl = $("engine-note");
+  const maia3EloRow = $("maia3-elo-row");
+  const maia3EloSelect = $("maia3-elo");
   const depthSelect = $("depth");
   const colorSelect = $("color");
   const opponentInput = $("opponent");
@@ -33,11 +38,15 @@
   let ensuring = null;
 
   const isMaia = (kind) => String(kind).startsWith("maia-");
+  const isMaia3 = (kind) => String(kind).startsWith("maia3-");
   const engineLabel = (kind) => ENGINE_LABEL[kind] || kind;
 
   function engineNote(kind) {
     if (kind === "lite") return "Fast start, small network. Good for quick hints.";
     if (kind === "full") return "Stronger network. Adds a short load and more memory.";
+    if (isMaia3(kind)) {
+      return `Human-like transformer (${String(kind).slice(6).toUpperCase()}) at ${config.maia3Elo || 1500}. Runs on CPU; depth does not apply.`;
+    }
     if (isMaia(kind)) {
       return `Human-like moves at ${String(kind).slice(5)} strength. Uses one node, so depth does not apply.`;
     }
@@ -84,8 +93,17 @@
     }
     depthSelect.value = String(config.depth);
     const maia = isMaia(config.engine);
-    depthSelect.disabled = maia;
-    depthSelect.title = maia ? "Maia uses one node; depth does not apply." : "";
+    const maia3 = isMaia3(config.engine);
+    depthSelect.disabled = maia || maia3;
+    depthSelect.title = maia || maia3 ? "Maia uses a fixed policy; depth does not apply." : "";
+    if (!maia3EloSelect.options.length) {
+      maia3EloSelect.innerHTML = Array.from({ length: 21 }, (_, index) => {
+        const rating = 600 + index * 100;
+        return `<option value="${rating}">${rating}</option>`;
+      }).join("");
+    }
+    maia3EloRow.hidden = !maia3;
+    maia3EloSelect.value = String(config.maia3Elo || 1500);
     colorSelect.value = config.myColor;
     opponentInput.checked = Boolean(config.showOpponent);
     engineNoteEl.textContent = engineNote(config.engine);
@@ -193,6 +211,13 @@
     }
     depthSelect.addEventListener("change", () => {
       config.depth = Number(depthSelect.value);
+      saveConfig();
+    });
+    maia3EloSelect.addEventListener("change", () => {
+      const elo = Number(maia3EloSelect.value);
+      if (!Number.isFinite(elo)) return;
+      config.maia3Elo = elo;
+      render();
       saveConfig();
     });
     colorSelect.addEventListener("change", () => {

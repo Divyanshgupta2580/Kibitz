@@ -88,10 +88,11 @@ Settings live behind the "K" button on the board:
 - Top moves: 1 to 5 (default 3). Arrow 1 is the brightest and thickest, and
   the number badge tells the arrows apart.
 - Engine: Stockfish Lite (small network, fast), Stockfish Full (the 95 MB
-  network, stronger), or Maia 1100 to 1900 (human-like).
+  network, stronger), Maia 1100 to 1900 (human-like), or Maia 3 5M / 23M /
+  79M (newer human-like transformer).
 - Opponent hints: off by default, so the board stays clean during their turn.
-- Depth: engine depth (default 12). Maia uses one node, so depth does not
-  apply there.
+- Depth: engine depth (default 12). Maia 1 uses one node and Maia 3 uses a
+  fixed policy pass, so depth does not apply there.
 - Coach: Auto, White or Black.
 
 The same settings are in the toolbar popup, which opens when you click the
@@ -115,6 +116,28 @@ panel. The `engines/` folder is gitignored; the setup script recreates it.
 Maia runs at one node, which is the intended operating point, so the depth
 setting does not apply. The CPU backend uses the OpenBLAS copy in
 `engines/deps`.
+
+### Maia 3
+
+Maia 3 is a rating-conditioned transformer from the same lab. It predicts
+human moves for a chosen rating and runs through a small Python/PyTorch UCI
+engine. Set it up once:
+
+```
+npm run setup:maia3
+```
+
+This creates a Python 3.12 venv in `engines/maia3-venv`, installs CPU
+PyTorch and the maia3 package, and caches the 5M, 23M and 79M checkpoints in
+`engines/maia3-hf`. Then choose Maia 3 5M, 23M or 79M in the popup or K
+panel and set the Maia 3 rating from 600 to 2600. Depth does not apply.
+
+The 5M model is the fastest on CPU; 79M is the most accurate. Maia 3 uses
+the current position, with its transformer history padded by that position,
+because live lichess boards do not expose the full move list. Analysis pages
+use the FEN field. Its eval chip is derived from the model's WDL head, not a
+search evaluation, so treat it as a human-outcome estimate rather than a
+Stockfish score.
 
 They are also available as an API, persisted in the tab's localStorage:
 
@@ -146,16 +169,17 @@ Open http://localhost:4173 after `npm start`.
 ```
 GET /api/health
 GET /api/engines
-GET /api/engine?name=lite|full|maia-1500
-GET /api/hint?fen=<fen>&depth=12&multipv=3&engine=lite|full|maia-1500
-GET /api/hint?moves=e4,e5,Nf3&depth=12&multipv=3&engine=lite|full|maia-1500
+GET /api/engine?name=lite|full|maia-1500|maia3-5m
+GET /api/hint?fen=<fen>&depth=12&multipv=3&engine=lite|full|maia-1500|maia3-5m&elo=1500
+GET /api/hint?moves=e4,e5,Nf3&depth=12&multipv=3&engine=lite|full|maia-1500|maia3-5m&elo=1500
 ```
 
 It returns the FEN, side to move, and ranked lines with SAN, eval and the
-best move. `engine` selects Stockfish Lite, Stockfish Full, or a Maia rating
-and switches the server's engine process if needed. `/api/health` reports
-the active engine and whether it is ready. `/api/engines` lists every engine
-and whether its files are installed.
+best move. `engine` selects Stockfish Lite, Stockfish Full, a Maia 1 rating,
+or a Maia 3 model, and switches the server's engine process if needed.
+`elo` sets the Maia 3 rating (Maia 1 and Stockfish ignore it). `/api/health`
+reports the active engine and whether it is ready. `/api/engines` lists every
+engine and whether its files are installed.
 
 ## Layout
 

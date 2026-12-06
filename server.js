@@ -25,20 +25,37 @@ const MAIA_WEIGHTS = Object.fromEntries(
 const LC0_PATH = process.env.KIBITZ_LC0 || path.join(root, "engines", "lc0", "build", "release", "lc0");
 const LC0_LIBS = process.env.KIBITZ_LC0_LIBS || path.join(root, "engines", "deps", "usr", "lib");
 const LC0_LIB = path.join(LC0_LIBS, "libopenblas.so.0");
+
+const MAIA3_MODELS = {
+  "maia3-5m": "maia3-5m",
+  "maia3-23m": "maia3-23m",
+  "maia3-79m": "maia3-79m",
+};
+const MAIA3_PYTHON = process.env.KIBITZ_MAIA3_PYTHON || path.join(root, "engines", "maia3-venv", "bin", "python");
+const MAIA3_HF_HOME = process.env.KIBITZ_MAIA3_HF || path.join(root, "engines", "maia3-hf");
+const MAIA3_READY = process.env.KIBITZ_MAIA3_READY || path.join(root, "engines", "maia3.ready");
 let engineKind = "lite";
 
 function isMaia(kind) {
   return Boolean(MAIA_WEIGHTS[kind]);
 }
 
+function isMaia3(kind) {
+  return Boolean(MAIA3_MODELS[kind]);
+}
+
 function engineLabel(kind) {
   if (isMaia(kind)) return `Maia ${kind.slice(5)}`;
+  if (isMaia3(kind)) return `Maia 3 ${kind.slice(6).toUpperCase()}`;
   return kind === "full" ? "Stockfish Full" : "Stockfish Lite";
 }
 
 function engineAvailable(kind) {
   if (isMaia(kind)) {
     return existsSync(LC0_PATH) && existsSync(LC0_LIB) && existsSync(MAIA_WEIGHTS[kind]);
+  }
+  if (isMaia3(kind)) {
+    return existsSync(MAIA3_PYTHON) && existsSync(MAIA3_READY);
   }
   try {
     initStockfish.findEngine(ENGINE_BUILD[kind]);
@@ -49,6 +66,7 @@ function engineAvailable(kind) {
 }
 
 function servingReady() {
+  if (isMaia3(engineKind)) return engineReady;
   return engineReady && (!isMaia(engineKind) || maiaLoaded);
 }
 
@@ -115,7 +133,26 @@ function startEngine() {
   let command;
   let args;
   let env = process.env;
-  if (isMaia(engineKind)) {
+  if (isMaia3(engineKind)) {
+    command = MAIA3_PYTHON;
+    args = [
+      "-m",
+      "maia3.uci",
+      "--model",
+      MAIA3_MODELS[engineKind],
+      "--device",
+      "cpu",
+      "--no-use-amp",
+      "--temperature",
+      "0",
+    ];
+    env = {
+      ...process.env,
+      HF_HOME: MAIA3_HF_HOME,
+      PYTHONUNBUFFERED: "1",
+      OMP_NUM_THREADS: process.env.OMP_NUM_THREADS || "8",
+    };
+  } else if (isMaia(engineKind)) {
     command = LC0_PATH;
     args = [
       `--weights=${MAIA_WEIGHTS[engineKind]}`,
@@ -157,6 +194,7 @@ function startEngine() {
     failEngine();
   });
   // A half-started engine would otherwise leave every hint queued forever.
+  const readyMs = isMaia3(engineKind) ? 180000 : 15000;
   readyTimer = setTimeout(() => {
     if (!engineReady && proc === engineProcess) {
       console.error("engine did not become ready - restarting");
@@ -166,7 +204,7 @@ function startEngine() {
         // already gone
       }
     }
-  }, 15000);
+  }, readyMs);
   sendEngine("uci");
 }
 
@@ -174,7 +212,7 @@ function startEngine() {
 // cancelled and the next request waits for the new engine to be ready.
 function switchEngine(kind) {
   if (kind === engineKind) return engineKind;
-  if (!isMaia(kind) && !ENGINE_BUILD[kind]) return engineKind;
+  if (!isMaia(kind) && !isMaia3(kind) && !ENGINE_BUILD[kind]) return engineKind;
   if (!engineAvailable(kind)) {
     console.error(`engine ${kind} unavailable`);
     return engineKind;
@@ -232,7 +270,11 @@ function onEngineLine(rawLine) {
   const line = String(rawLine).trim();
   if (process.env.KIBITZ_DEBUG) console.log("engine:", line);
   if (line === "uciok") {
-    if (isMaia(engineKind)) {
+    if (isMaia3(engineKind)) {
+      sendEngine("setoption name MultiPV value 3");
+      sendEngine("setoption name Temperature value 0");
+      sendEngine("setoption name TopP value 1");
+    } else if (isMaia(engineKind)) {
       sendEngine("setoption name MultiPV value 3");
     } else {
       sendEngine("setoption name Hash value 32");
@@ -290,7 +332,8 @@ function onEngineLine(rawLine) {
         const lines = Object.entries(search.lines)
           .map(([rank, slot]) => ({ rank: Number(rank), ...slot }))
           .sort((a, b) => a.rank - b.rank);
-        search.resolve(uci && uci !== "(none)" ? { uci, lines } : null);
+        const valid = uci && uci !== "(none)" && uci !== "0000";
+        search.resolve(valid ? { uci, lines } : null);
       }
     }
     drainEngine();
@@ -327,8 +370,15 @@ function drainEngine() {
     );
   }
   sendEngine(`setoption name MultiPV value ${search.multipv}`);
+  if (isMaia3(engineKind)) {
+    sendEngine(`setoption name Elo value ${search.elo ?? 1500}`);
+    sendEngine("setoption name Temperature value 0");
+    sendEngine("setoption name TopP value 1");
+  }
   sendEngine(`position fen ${search.fen}`);
-  if (isMaia(engineKind)) {
+  if (isMaia3(engineKind)) {
+    sendEngine("go");
+  } else if (isMaia(engineKind)) {
     // Maia is trained to play like a human at a fixed rating; one node is the
     // intended operating point and depth does not apply.
     sendEngine("go nodes 1");
@@ -355,9 +405,9 @@ function drainEngine() {
   }, SEARCH_TIMEOUT_MS + 5000);
 }
 
-function search(fen, depth, multipv = 1, client = "", seq = 0) {
+function search(fen, depth, multipv = 1, client = "", seq = 0, elo = 1500) {
   return new Promise((resolve) => {
-    engineQueue.push({ fen, depth, multipv, client, seq, lines: {}, resolve });
+    engineQueue.push({ fen, depth, multipv, client, seq, elo, lines: {}, resolve });
     drainEngine();
   });
 }
@@ -458,20 +508,21 @@ async function buildHint(url, headers = {}) {
   }
 
   const engineParam = url.searchParams.get("engine");
-  if (engineParam && (ENGINE_BUILD[engineParam] || isMaia(engineParam))) {
+  if (engineParam && (ENGINE_BUILD[engineParam] || isMaia(engineParam) || isMaia3(engineParam))) {
     switchEngine(engineParam);
   }
+  const elo = Math.min(5000, Math.max(0, Number(url.searchParams.get("elo")) || 1500));
 
-  if (process.env.KIBITZ_DEBUG) console.log(`hint fen=${fen} engine=${engineKind}`);
+  if (process.env.KIBITZ_DEBUG) console.log(`hint fen=${fen} engine=${engineKind} elo=${elo}`);
   if (!playableFen(fen)) return { error: "invalid position" };
-  const key = `${fen}|${depth}|${multipv}|${engineKind}`;
+  const key = `${fen}|${depth}|${multipv}|${engineKind}|${isMaia3(engineKind) ? elo : ""}`;
   if (hintCache.has(key)) return hintCache.get(key);
 
   const client = String(headers["x-kibitz-client"] || "").slice(0, 64);
   const seq = Number(headers["x-kibitz-seq"]) || 0;
   supersede(client, seq);
 
-  const result = await search(fen, depth, multipv, client, seq);
+  const result = await search(fen, depth, multipv, client, seq, elo);
   if (!result) return { cancelled: true };
   const turn = new Chess(fen).turn();
 
@@ -485,6 +536,7 @@ async function buildHint(url, headers = {}) {
     turn,
     depth,
     engine: engineKind,
+    ...(isMaia3(engineKind) ? { elo } : {}),
     best: lines[0] ?? null,
     lines,
     eval: lines[0] ? { cp: lines[0].cp, mate: lines[0].mate, whitePovCp: lines[0].whitePovCp, whitePovMate: lines[0].whitePovMate, text: lines[0].text } : null,
@@ -572,7 +624,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         engine: engineKind,
         label: engineLabel(engineKind),
-        family: isMaia(engineKind) ? "maia" : "stockfish",
+        family: isMaia3(engineKind) ? "maia3" : isMaia(engineKind) ? "maia" : "stockfish",
         ready: servingReady(),
         searching: Boolean(engineSearch),
         queued: engineQueue.length,
@@ -591,6 +643,12 @@ const server = http.createServer(async (req, res) => {
         family: "maia",
         available: engineAvailable(`maia-${rating}`),
       })),
+      ...Object.keys(MAIA3_MODELS).map((id) => ({
+        id,
+        label: engineLabel(id),
+        family: "maia3",
+        available: engineAvailable(id),
+      })),
     ];
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
     res.end(JSON.stringify({ current: engineKind, engines }));
@@ -599,7 +657,7 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === "/api/engine") {
     const name = url.searchParams.get("name");
-    const valid = name && (ENGINE_BUILD[name] || isMaia(name));
+    const valid = name && (ENGINE_BUILD[name] || isMaia(name) || isMaia3(name));
     const available = valid ? engineAvailable(name) : false;
     if (valid && available) switchEngine(name);
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });

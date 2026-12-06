@@ -200,6 +200,10 @@ h2 {
   min-height: 30px;
 }
 
+.row[hidden] {
+  display: none;
+}
+
 .row + .row {
   border-top: 1px dashed #241e14;
 }

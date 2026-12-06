@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Set up Maia 3: Python venv, CPU PyTorch, the maia3 package, and checkpoints.
+# Everything lands in engines/, which is gitignored and reproducible.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENG="$ROOT/engines"
+VENV="$ENG/maia3-venv"
+PY="$VENV/bin/python"
+HF="$ENG/maia3-hf"
+
+need() {
+  command -v "$1" >/dev/null 2>&1 || {
+    echo "Missing dependency: $1" >&2
+    exit 1
+  }
+}
+
+need git
+
+mkdir -p "$ENG" "$HF"
+
+if [ ! -x "$PY" ]; then
+  if command -v uv >/dev/null 2>&1; then
+    echo "Creating Python 3.12 venv with uv..."
+    uv venv --python 3.12 "$VENV"
+  else
+    echo "Creating Python venv..."
+    python3 -m venv "$VENV"
+  fi
+fi
+
+if command -v uv >/dev/null 2>&1; then
+  echo "Installing CPU PyTorch..."
+  uv pip install --python "$PY" --index-url https://download.pytorch.org/whl/cpu torch
+  echo "Installing maia3..."
+  uv pip install --python "$PY" "git+https://github.com/CSSLab/maia3.git"
+else
+  "$PY" -m pip install --upgrade pip
+  echo "Installing CPU PyTorch..."
+  "$PY" -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+  echo "Installing maia3..."
+  "$PY" -m pip install "git+https://github.com/CSSLab/maia3.git"
+fi
+
+for model in maia3-5m maia3-23m maia3-79m; do
+  echo "Caching $model..."
+  HF_HOME="$HF" "$VENV/bin/maia3-cache" --model "$model"
+done
+
+touch "$ENG/maia3.ready"
+echo "Maia 3 is ready. Pick a Maia 3 model and rating in Kibitz."

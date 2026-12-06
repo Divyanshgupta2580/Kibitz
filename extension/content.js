@@ -6,11 +6,11 @@
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
   const CONFIG_STORAGE_KEY = "kibitz.config";
-  const BUILD = "0.6.0";
+  const BUILD = "0.7.0";
 
   globalThis.__kibitzOverlay?.destroy();
 
-  const defaults = { multiPv: 3, showOpponent: false, myColor: "auto", depth: 12, uiPos: null, engine: "lite" };
+  const defaults = { multiPv: 3, showOpponent: false, myColor: "auto", depth: 12, uiPos: null, engine: "lite", maia3Elo: 1500 };
   let config = { ...defaults };
   let storageListener = null;
   try {
@@ -526,6 +526,7 @@
       .kibitz-panel[hidden] { display:none; }
       .kibitz-row { display:flex; align-items:center; justify-content:space-between; gap:10px;
         font:500 12px/1.3 "Instrument Sans", system-ui, sans-serif; color:#f1e8d5; }
+      .kibitz-row[hidden] { display:none; }
       .kibitz-seg { display:flex; gap:2px; }
       .kibitz-seg button { width:22px; height:22px; border-radius:4px; border:1px solid #463d2e; background:transparent;
         color:#a89c86; font:600 11px/1 system-ui; cursor:pointer; padding:0; }
@@ -710,7 +711,13 @@
           <option value="maia-1800">Maia 1800</option>
           <option value="maia-1900">Maia 1900</option>
         </optgroup>
+        <optgroup label="Maia 3">
+          <option value="maia3-5m">Maia 3 5M</option>
+          <option value="maia3-23m">Maia 3 23M</option>
+          <option value="maia3-79m">Maia 3 79M</option>
+        </optgroup>
       </select></div>
+      <div class="kibitz-row" id="kibitz-maia3-row"><label for="kibitz-maia3-elo">Maia 3 Elo</label><select id="kibitz-maia3-elo"></select></div>
       <div class="kibitz-row"><label for="kibitz-opp">Opponent hints</label><input id="kibitz-opp" type="checkbox"></div>
       <div class="kibitz-row"><label for="kibitz-color">Coach</label><select id="kibitz-color">
         <option value="auto">Auto</option><option value="white">White</option><option value="black">Black</option>
@@ -758,6 +765,10 @@
     panel.querySelector("#kibitz-engine").addEventListener("change", (event) => {
       applyConfig({ engine: event.target.value });
     });
+    panel.querySelector("#kibitz-maia3-elo").addEventListener("change", (event) => {
+      const elo = Number(event.target.value);
+      if (Number.isFinite(elo) && elo >= 0) applyConfig({ maia3Elo: elo });
+    });
 
     container.append(button, panel);
     applyUiPosition(container);
@@ -779,10 +790,22 @@
     panel.querySelector("#kibitz-opp").checked = Boolean(config.showOpponent);
     panel.querySelector("#kibitz-color").value = config.myColor;
     panel.querySelector("#kibitz-engine").value = config.engine || "lite";
-    const maia = String(config.engine || "").startsWith("maia-");
+    const maia = String(config.engine || "").startsWith("maia");
+    const maia3Row = panel.querySelector("#kibitz-maia3-row");
+    const maia3Elo = panel.querySelector("#kibitz-maia3-elo");
+    if (maia3Row && maia3Elo) {
+      maia3Row.hidden = !String(config.engine || "").startsWith("maia3-");
+      if (!maia3Elo.options.length) {
+        maia3Elo.innerHTML = Array.from({ length: 21 }, (_, index) => {
+          const value = 600 + index * 100;
+          return `<option value="${value}">${value}</option>`;
+        }).join("");
+      }
+      maia3Elo.value = String(config.maia3Elo || 1500);
+    }
     const select = panel.querySelector("#kibitz-depth");
     select.disabled = maia;
-    select.title = maia ? "Maia uses one node; depth does not apply" : "";
+    select.title = maia ? "Maia uses a fixed policy; depth does not apply" : "";
     const depths = [8, 10, 12, 14, 16, 18];
     if (!depths.includes(config.depth) && config.depth >= 6) depths.push(config.depth);
     depths.sort((a, b) => a - b);
@@ -980,13 +1003,14 @@
     return `${pieces}#${last}`;
   }
 
-  function requestHint(position, depth, multipv, engine) {
+  function requestHint(position, depth, multipv, engine, elo) {
     const params = new URLSearchParams();
     if (position.fen) params.set("fen", position.fen);
     else params.set("moves", position.moves.join(","));
     params.set("depth", String(depth));
     params.set("multipv", String(multipv));
     params.set("engine", engine);
+    params.set("elo", String(elo));
     return fetch(`${API}?${params}`, {
       headers: {
         "x-kibitz-client": CLIENT,
@@ -1043,10 +1067,20 @@
     }
     const turn = clockTurn || turnOf(query);
     const engine = typeof config.engine === "string" && config.engine ? config.engine : "lite";
+    const elo = Number(config.maia3Elo) || 1500;
     document
       .querySelector("svg.kibitz-overlay")
       ?.setAttribute("data-kibitz-turn", `${turn}:${clockTurn ? "clock" : "board"}`);
-    const key = JSON.stringify([query, turn, config.multiPv, config.depth, config.showOpponent, config.myColor, engine]);
+    const key = JSON.stringify([
+      query,
+      turn,
+      config.multiPv,
+      config.depth,
+      config.showOpponent,
+      config.myColor,
+      engine,
+      elo,
+    ]);
     if (key === lastKey) {
       // A repaint (page re-render, drag cleanup) can empty our svg without a
       // position change. Put the last hint back instead of going silent.
@@ -1065,7 +1099,7 @@
     const quickDepth = Math.max(6, Math.min(QUICK_DEPTH, config.depth - 2));
     status("requesting");
     try {
-      const quick = await requestHint(query, quickDepth, config.multiPv, engine);
+      const quick = await requestHint(query, quickDepth, config.multiPv, engine, elo);
       if (id !== seq) return;
       if (quick.cancelled) {
         lastKey = "";
@@ -1105,7 +1139,7 @@
 
     if (quickDepth < config.depth) {
       try {
-        const full = await requestHint(query, config.depth, config.multiPv, engine);
+        const full = await requestHint(query, config.depth, config.multiPv, engine, elo);
         if (id !== seq) return;
         if (full.cancelled) return status("deep-cancelled");
         lastDrawn = full;

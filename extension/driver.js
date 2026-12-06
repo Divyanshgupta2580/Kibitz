@@ -64,13 +64,14 @@
     return `${pieces}#${last}`;
   }
 
-  function requestHint(position, depth, multipv, engine) {
+  function requestHint(position, depth, multipv, engine, elo) {
     const params = new URLSearchParams();
     if (position.fen) params.set("fen", position.fen);
     else params.set("moves", position.moves.join(","));
     params.set("depth", String(depth));
     params.set("multipv", String(multipv));
     params.set("engine", engine);
+    params.set("elo", String(elo));
     return fetch(`${API}?${params}`, {
       headers: {
         "x-kibitz-client": CLIENT,
@@ -127,10 +128,20 @@
     }
     const turn = clockTurn || turnOf(query);
     const engine = typeof config.engine === "string" && config.engine ? config.engine : "lite";
+    const elo = Number(config.maia3Elo) || 1500;
     document
       .querySelector("svg.kibitz-overlay")
       ?.setAttribute("data-kibitz-turn", `${turn}:${clockTurn ? "clock" : "board"}`);
-    const key = JSON.stringify([query, turn, config.multiPv, config.depth, config.showOpponent, config.myColor, engine]);
+    const key = JSON.stringify([
+      query,
+      turn,
+      config.multiPv,
+      config.depth,
+      config.showOpponent,
+      config.myColor,
+      engine,
+      elo,
+    ]);
     if (key === lastKey) {
       // A repaint (page re-render, drag cleanup) can empty our svg without a
       // position change. Put the last hint back instead of going silent.
@@ -149,7 +160,7 @@
     const quickDepth = Math.max(6, Math.min(QUICK_DEPTH, config.depth - 2));
     status("requesting");
     try {
-      const quick = await requestHint(query, quickDepth, config.multiPv, engine);
+      const quick = await requestHint(query, quickDepth, config.multiPv, engine, elo);
       if (id !== seq) return;
       if (quick.cancelled) {
         lastKey = "";
@@ -189,7 +200,7 @@
 
     if (quickDepth < config.depth) {
       try {
-        const full = await requestHint(query, config.depth, config.multiPv, engine);
+        const full = await requestHint(query, config.depth, config.multiPv, engine, elo);
         if (id !== seq) return;
         if (full.cancelled) return status("deep-cancelled");
         lastDrawn = full;
