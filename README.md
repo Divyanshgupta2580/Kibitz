@@ -21,6 +21,26 @@ Stockfish runs on your machine.
 After editing `overlay.js` or `extension/driver.js`, rebuild with
 `npm run build:ext` and press the reload button on the extension card.
 
+### If no arrows appear
+
+- Keep the server running: `npm start`.
+- Allow local network access when the browser asks ("Access other apps and
+  services on this device"). Without it the lichess page cannot reach
+  `localhost:4173`; the overlay then shows a `localhost blocked` chip.
+- The K panel shows the loaded build version. If it does not match what you
+  just built, reload the extension and refresh the tab.
+
+### Performance notes
+
+- The page mutates constantly (clocks, chat), so the overlay only reacts to
+  changes on the board itself, and caches board/FEN lookups between changes.
+- Each tab tags its hint requests with a client id and sequence number. A
+  newer request cancels the running search for that tab, so the engine always
+  works on the latest position.
+- Arrows are drawn at depth 8 first, then replaced by the configured depth.
+- Hint responses are cached by the browser and the server, so revisiting a
+  position is instant.
+
 ### How it fits together
 
 - `overlay.js` draws on the board: ranked green arrows with number badges,
