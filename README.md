@@ -1,12 +1,46 @@
-# Kibitz
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
+    <img src="assets/logo-light.png" alt="Kibitz" width="420">
+  </picture>
+</p>
 
-A local chess coach for lichess and chess.com. It draws ranked best-move
-arrows over the real board, shows win odds, and runs the engines on your own
-machine.
+<p align="center">
+  <strong>A local chess coach for lichess and chess.com.</strong><br>
+  Ranked arrows, win odds, and human-like Maia engines. All on your machine.
+</p>
 
-Use it for analysis, study, and unrated practice. Engine assistance in live
-rated games violates both sites' fair-play rules and can get your account
-closed.
+<p align="center">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-173F35?style=flat-square"></a>
+  <img alt="Node 18 or newer" src="https://img.shields.io/badge/node-%E2%89%A518-173F35?style=flat-square">
+  <img alt="Chromium browser" src="https://img.shields.io/badge/browser-Chromium-D9A84E?style=flat-square">
+  <img alt="Stockfish, Maia 1 and Maia 3" src="https://img.shields.io/badge/engines-Stockfish%20%7C%20Maia-173F35?style=flat-square">
+  <a href="CONTRIBUTING.md"><img alt="Pull requests welcome" src="https://img.shields.io/badge/PRs-welcome-D9A84E?style=flat-square"></a>
+</p>
+
+<p align="center">
+  <img src="assets/demo.gif" alt="Kibitz showing ranked arrow hints and the settings panel over a lichess board" width="720">
+</p>
+
+<p align="center"><sub>Real Maia 3 hints on lichess. The arrows update after 1.e4.</sub></p>
+
+> Kibitz is for analysis, study, and unrated practice. Engine assistance in
+> live rated games violates both sites' fair-play rules and can get your
+> account closed.
+
+## Contents
+
+- [What you get](#what-you-get)
+- [Quick start](#quick-start)
+- [Engines](#engines)
+- [Settings](#settings)
+- [Maia 1](#maia-1)
+- [Maia 3](#maia-3)
+- [chess.com](#chesscom)
+- [Troubleshooting](#troubleshooting)
+- [Hint API](#hint-api)
+- [Contributing](#contributing)
+- [License](#license)
 
 ---
 
@@ -48,7 +82,9 @@ step happens in the browser. `npm run setup` runs the same script.
 
 Core:
 
-- Linux (developed on EndeavourOS and Arch).
+- Linux is the supported path for the setup script and Maia builds. The Node
+  server and extension are portable, but the one-command installer targets
+  Linux. Developed on EndeavourOS and Arch.
 - Node 18 or newer, with npm.
 - A Chromium browser such as Helium or Chrome.
 - Port `4173` free.
@@ -241,9 +277,9 @@ model load takes about two seconds on this machine; hints are usually under
 half a second.
 
 Maia 3's eval chip comes from its WDL head, not a search. It is a
-human-outcome estimate, not a Stockfish centipawn score. The engine receives
-the current FEN, so its transformer history is padded with the current
-position rather than the full game history.
+human-outcome estimate, not a Stockfish centipawn score. The extension sends
+a FEN, so the transformer history is padded with the current position rather
+than the full game. Analysis pages use the FEN field too.
 
 ### Sampling
 
@@ -417,6 +453,10 @@ and it also supports chess.com.
 - `scripts/setup-maia.sh` - lc0 and Maia 1 setup.
 - `scripts/setup-maia3.sh` - Python and Maia 3 setup.
 - `engines/` - local engine builds and networks, gitignored.
+- `assets/` - logo, mark, and the demo GIF.
+- `LICENSE` - MIT.
+- `CONTRIBUTING.md` - development and pull request guide.
+- `THIRD_PARTY.md` - engine and asset licenses.
 - `coach.js` - in-page Stockfish worker for the no-install variant.
 - `app.js`, `index.html`, `styles.css`, `engine.js` - standalone coach board.
 
@@ -450,3 +490,47 @@ run at any time:
 - Low-time mode that reduces depth automatically.
 - Threat hints for the opponent's best reply.
 - Copy FEN and open the position in analysis.
+
+---
+
+## Contributing
+
+Issues and pull requests are welcome. Start with
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+Before opening a pull request:
+
+```
+./scripts/setup.sh --verify
+npm run build:ext
+```
+
+Test a lichess analysis board and a chess.com bot game. Keep the two site
+adapters separate, include a screenshot or GIF for UI changes, and do not
+commit engine binaries, model weights, or logs.
+
+## License
+
+Kibitz is released under the [MIT License](LICENSE).
+
+The engines are separate programs with their own licenses. Stockfish, lc0,
+and the Maia 1 networks are GPL-3.0. Maia 3 is AGPL-3.0. chess.js is
+BSD-2-Clause and cm-chessboard is MIT. See [THIRD_PARTY.md](THIRD_PARTY.md)
+for links and details.
+
+The Kibitz badge and wordmark are original assets. The knight glyph comes
+from Material Symbols (Apache-2.0), and the wordmark was set in Inter
+(SIL OFL 1.1).
+
+## Acknowledgments
+
+- [Stockfish](https://github.com/official-stockfish/Stockfish) for the engine.
+- [lc0](https://github.com/LeelaChessZero/lc0) and the
+  [Maia project](https://github.com/CSSLab/maia-chess) for human-like play.
+- [Maia 3](https://github.com/CSSLab/maia3) for the newer transformer models.
+- [chess.js](https://github.com/jhlywa/chess.js) for move generation.
+- [cm-chessboard](https://github.com/shaack/cm-chessboard) for the standalone
+  board.
+- lichess and chess.com for the boards this tool works over.
+
+Kibitz is not affiliated with lichess.org or chess.com.

@@ -1,0 +1,46 @@
+# Third-party components
+
+Kibitz is MIT licensed. The engines and some assets are separate works with
+their own licenses.
+
+## Engines
+
+Kibitz does not bundle engine binaries or model weights. The setup scripts
+download and build them on your machine, and they run as separate processes.
+
+| Component | Use | License | Upstream |
+| --- | --- | --- | --- |
+| Stockfish | Primary analysis engine, WASM through the `stockfish` npm package | GPL-3.0 | https://github.com/official-stockfish/Stockfish |
+| lc0 | Maia 1 runtime | GPL-3.0 | https://github.com/LeelaChessZero/lc0 |
+| Maia 1 networks | Human-like move prediction, 1100 to 1900 | GPL-3.0 | https://github.com/CSSLab/maia-chess |
+| Maia 3 | Human-like transformer, 5M/23M/79M | AGPL-3.0 | https://github.com/CSSLab/maia3 |
+| OpenBLAS | CPU backend for lc0, downloaded locally | BSD-3-Clause | https://github.com/OpenMathLib/OpenBLAS |
+
+If you install and run Maia 3, its AGPL-3.0 terms apply to that component.
+Kibitz communicates with it over UCI as a separate process.
+
+## Libraries
+
+| Component | Use | License |
+| --- | --- | --- |
+| chess.js | Move generation and FEN handling | BSD-2-Clause |
+| cm-chessboard | Standalone coach board | MIT |
+| Node.js | Local server runtime | MIT |
+
+## Brand assets
+
+| Asset | Source | License |
+| --- | --- | --- |
+| Knight icon in `assets/mark.svg` | Material Symbols `chess_knight`, Google | Apache-2.0 |
+| Inter Display | Wordmark rendering | SIL OFL 1.1 |
+| Kibitz badge and wordmark | Original composition for this project | MIT |
+
+The Material Symbols license is available at
+https://github.com/google/material-design-icons/blob/master/LICENSE.
+The Inter license is available at
+https://github.com/rsms/inter/blob/master/LICENSE.txt.
+
+## Names
+
+lichess.org and chess.com are trademarks of their respective owners. Kibitz
+is an independent local tool and is not affiliated with either site.

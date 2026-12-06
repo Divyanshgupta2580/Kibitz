@@ -1,7 +1,7 @@
 {
   "name": "chess-coach",
   "version": "1.0.0",
-  "description": "A friendly chess coach for casual games",
+  "description": "A local chess coach for lichess and chess.com with Stockfish, Maia 1 and Maia 3.",
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
@@ -17,5 +17,6 @@
     "chess.js": "^1.4.0",
     "cm-chessboard": "^8.15.8",
     "stockfish": "^19.0.1"
-  }
+  },
+  "license": "MIT"
 }

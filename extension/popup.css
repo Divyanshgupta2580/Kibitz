@@ -26,13 +26,8 @@ body {
   width: 34px;
   height: 34px;
   border-radius: 9px;
-  background: #d9a84e;
-  color: #171410;
-  display: grid;
-  place-items: center;
-  font-weight: 800;
-  font-size: 19px;
-  letter-spacing: -0.02em;
+  object-fit: contain;
+  display: block;
 }
 
 .head-copy {

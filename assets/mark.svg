@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Kibitz knight mark">
+  <!-- Knight glyph from Material Symbols (Apache-2.0). See THIRD_PARTY.md. -->
+  <rect x="4" y="4" width="248" height="248" rx="56" fill="#173F35" stroke="#D9A84E" stroke-width="4"/>
+  <g transform="translate(48 48) scale(0.1666667) translate(0 960)" fill="#F4EFE4">
+    <path d="M200-80v-160q0-23 12-41.5t32-29.5l196-99v-70l-139 69q-12 6-25 9t-26 3q-31 0-58.5-16T149-461q-14-27-12-57.5t19-56.5l124-185-80-120h240q133 0 226.5 93T760-560v480H200Z"/>
+  </g>
+</svg>
