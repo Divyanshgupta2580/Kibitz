@@ -21,6 +21,8 @@ const port = Number(process.env.PORT) || 4173;
 // If it crashes, pending searches are failed and a fresh engine is started,
 // so one bad search cannot take the coach offline for the rest of the game.
 let engineProcess = null;
+let readyTimer = null;
+let restartScheduled = false;
 
 const engineQueue = [];
 let engineSearch = null;
@@ -36,29 +38,65 @@ function sendEngine(command) {
   }
 }
 
+function scheduleRestart() {
+  if (restartScheduled) return;
+  restartScheduled = true;
+  setTimeout(() => {
+    restartScheduled = false;
+    startEngine();
+  }, 1000);
+}
+
+function failEngine() {
+  engineReady = false;
+  clearTimeout(readyTimer);
+  if (engineSearch) {
+    clearTimeout(engineSearch.timer);
+    clearTimeout(engineSearch.killTimer);
+    engineSearch.resolve(null);
+    engineSearch = null;
+  }
+  for (const queued of engineQueue.splice(0)) queued.resolve(null);
+  scheduleRestart();
+}
+
 function startEngine() {
   engineReady = false;
+  clearTimeout(readyTimer);
   let stderrTail = "";
-  engineProcess = spawn(process.execPath, [initStockfish.findEngine("lite-single")], {
+  const proc = spawn(process.execPath, [initStockfish.findEngine("lite-single")], {
     stdio: "pipe",
   });
-  readline.createInterface({ input: engineProcess.stdout }).on("line", onEngineLine);
-  engineProcess.stderr.on("data", (chunk) => {
+  engineProcess = proc;
+  readline.createInterface({ input: proc.stdout }).on("line", (line) => {
+    if (proc === engineProcess) onEngineLine(line);
+  });
+  proc.stderr.on("data", (chunk) => {
     stderrTail = (stderrTail + String(chunk)).slice(-4000);
   });
-  engineProcess.on("exit", (code, signal) => {
+  proc.on("error", (error) => {
+    if (proc !== engineProcess) return;
+    console.error("engine spawn failed:", error?.message || error);
+    failEngine();
+  });
+  proc.on("exit", (code, signal) => {
+    if (proc !== engineProcess) return;
     console.error(`engine exited with code ${code} signal ${signal} - restarting`);
     const tail = stderrTail.replace(/\s+/g, " ").trim().slice(-600);
     if (tail) console.error("engine stderr tail:", tail);
-    engineReady = false;
-    if (engineSearch) {
-      clearTimeout(engineSearch.timer);
-      engineSearch.resolve(null);
-      engineSearch = null;
-    }
-    for (const queued of engineQueue.splice(0)) queued.resolve(null);
-    setTimeout(startEngine, 1000);
+    failEngine();
   });
+  // A half-started engine would otherwise leave every hint queued forever.
+  readyTimer = setTimeout(() => {
+    if (!engineReady && proc === engineProcess) {
+      console.error("engine did not become ready - restarting");
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // already gone
+      }
+    }
+  }, 15000);
   sendEngine("uci");
 }
 
@@ -69,6 +107,9 @@ function supersede(client, seq) {
   const latest = clientSeq.get(client) ?? 0;
   if (seq <= latest) return;
   clientSeq.set(client, seq);
+  if (clientSeq.size > 500) {
+    clientSeq.delete(clientSeq.keys().next().value);
+  }
   if (engineSearch && engineSearch.client === client && (engineSearch.seq ?? 0) < seq) {
     if (!engineSearch.cancelled) {
       engineSearch.cancelled = true;
@@ -94,6 +135,7 @@ function onEngineLine(rawLine) {
   }
   if (line === "readyok") {
     engineReady = true;
+    clearTimeout(readyTimer);
     drainEngine();
     return;
   }
@@ -106,6 +148,7 @@ function onEngineLine(rawLine) {
     engineSearch = null;
     if (search) {
       clearTimeout(search.timer);
+      clearTimeout(search.killTimer);
       if (search.cancelled) {
         search.resolve(null);
       } else {
@@ -156,6 +199,17 @@ function drainEngine() {
       sendEngine("stop");
     }
   }, SEARCH_TIMEOUT_MS);
+  // If it ignores stop as well, kill it; the exit handler restarts it.
+  search.killTimer = setTimeout(() => {
+    if (engineSearch === search) {
+      console.error("engine ignored stop - killing it");
+      try {
+        engineProcess?.kill("SIGKILL");
+      } catch {
+        // already gone
+      }
+    }
+  }, SEARCH_TIMEOUT_MS + 5000);
 }
 
 function search(fen, depth, multipv = 1, client = "", seq = 0) {
@@ -354,7 +408,13 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  let url;
+  try {
+    url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  } catch {
+    res.writeHead(400, { "content-type": "text/plain" }).end("bad request");
+    return;
+  }
 
   if (url.pathname === "/api/hint") {
     try {
@@ -373,7 +433,13 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  let file = decodeURIComponent(url.pathname);
+  let file;
+  try {
+    file = decodeURIComponent(url.pathname);
+  } catch {
+    res.writeHead(400, { "content-type": "text/plain" }).end("bad request");
+    return;
+  }
   if (file.endsWith("/")) file += "index.html";
   const full = path.join(root, path.normalize(file));
 

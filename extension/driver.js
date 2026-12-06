@@ -76,8 +76,19 @@
         "x-kibitz-seq": String(++requestSeq),
       },
       signal: AbortSignal.timeout(15000),
-    }).then((response) => {
-      if (!response.ok) throw new Error(`hint ${response.status}`);
+    }).then(async (response) => {
+      if (!response.ok) {
+        let payload = null;
+        try {
+          payload = await response.json();
+        } catch {
+          // non-JSON error body
+        }
+        const error = new Error(payload?.error || `hint ${response.status}`);
+        error.status = response.status;
+        error.invalid = response.status === 400 && payload?.error === "invalid position";
+        throw error;
+      }
       return response.json();
     });
   }
@@ -149,9 +160,18 @@
       status(`drawn-quick:${quick.lines?.length ?? 1}`);
     } catch (error) {
       if (id !== seq) return;
+      if (error.invalid) {
+        // A half-updated board can briefly describe an impossible position.
+        // Wait for it to settle instead of showing a scary error chip.
+        status("invalid-position");
+        lastKey = "";
+        clearTimeout(errorTimer);
+        errorTimer = setTimeout(tick, 600);
+        return;
+      }
       overlay.clear();
       lastDrawn = null;
-      overlay.draw({ error: true, message: "localhost blocked" });
+      overlay.draw({ error: true, message: error.status ? "coach error" : "localhost blocked" });
       status(`fetch-failed:${String(error?.name || error).slice(0, 40)}`);
       if (!warnedOffline) {
         warnedOffline = true;
@@ -208,7 +228,10 @@
     const overlay = globalThis.__kibitzOverlay;
     if (!overlay) return;
     if (lastDrawn && overlay.isEmpty?.()) {
-      overlay.draw(lastDrawn);
+      // Let tick decide: it repaints only if the shown position still
+      // matches, otherwise it fetches the new one. Never paint old arrows
+      // over a board the user has navigated to.
+      schedule();
     }
     const signature = boardSignature();
     if (!signature || signature === lastBoardSignature) return;

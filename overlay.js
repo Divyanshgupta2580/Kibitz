@@ -4,7 +4,7 @@
 (() => {
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
-  const BUILD = "0.4.4";
+  const BUILD = "0.4.5";
 
   globalThis.__kibitzOverlay?.destroy();
 
@@ -20,6 +20,7 @@
   let boardEl = null;
   let boardRevision = 0;
   let lastBoardMutation = 0;
+  let lastRoute = location.pathname;
   let upkeepTimer = null;
   const boardFenCache = { revision: -1, fen: null, transient: false };
 
@@ -272,8 +273,17 @@
 
   // Last board layout accepted from the DOM, so drags and animations do not
   // get analyzed as if they were positions.
-  const stablePosition = { lastMove: null, fen: null };
+  const stablePosition = { board: null, lastMove: null, fen: null };
   let transientRead = false;
+
+  function resetPositionState(board) {
+    stablePosition.board = board;
+    stablePosition.lastMove = null;
+    stablePosition.fen = null;
+    boardFenCache.revision = -1;
+    boardFenCache.fen = null;
+    lastRoute = location.pathname;
+  }
 
   function plausibleLayout(grid) {
     let whiteKings = 0;
@@ -406,9 +416,15 @@
   }
 
   function position() {
+    const board = findBoard();
+    const route = location.pathname;
+    if (route !== lastRoute || (board && stablePosition.board !== board)) {
+      // New game, new analysis route, or a rebuilt board: never carry the
+      // previous position over.
+      resetPositionState(board);
+    }
     const fen = readFenInput();
     if (fen) return { fen };
-    const board = findBoard();
     if (board) {
       if (boardFenCache.revision !== boardRevision) {
         const fresh = readBoardFen(board);
@@ -546,10 +562,11 @@
 
   // The settings button can be dragged anywhere on the board; the panel
   // follows it and the spot is remembered per browser.
-  function attachDrag(container, button, panel, onDragEnd) {
+  function attachDrag(container, button, panel, onDragEnd, onDragStart) {
     let drag = null;
     button.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
+      onDragStart?.();
       const rect = container.getBoundingClientRect();
       const box = button.getBoundingClientRect();
       drag = {
@@ -668,9 +685,17 @@
       <div class="kibitz-build">Kibitz v${BUILD}</div>`;
 
     let suppressClick = false;
-    attachDrag(container, button, panel, () => {
-      suppressClick = true;
-    });
+    attachDrag(
+      container,
+      button,
+      panel,
+      () => {
+        suppressClick = true;
+      },
+      () => {
+        suppressClick = false;
+      }
+    );
 
     button.addEventListener("click", () => {
       if (suppressClick) {
