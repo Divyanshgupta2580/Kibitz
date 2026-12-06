@@ -1,0 +1,435 @@
+import { Chess } from "chess.js";
+import { Chessboard, COLOR, INPUT_EVENT_TYPE } from "cm-chessboard";
+import { Markers, MARKER_TYPE } from "cm-chessboard/markers";
+import { Arrows, ARROW_TYPE } from "cm-chessboard/arrows";
+import { PromotionDialog, PROMOTION_DIALOG_RESULT_TYPE } from "cm-chessboard/promotion";
+import { Engine } from "./engine.js";
+
+const $ = (id) => document.getElementById(id);
+
+const ENGINE_URL = "/node_modules/stockfish/bin/stockfish-19-lite-single.js";
+
+const QUALITY = {
+  best: { label: "Best", glyph: "!", tone: "best" },
+  good: { label: "Good", glyph: "✓", tone: "good" },
+  inaccuracy: { label: "Inaccuracy", glyph: "?!", tone: "inaccuracy" },
+  mistake: { label: "Mistake", glyph: "?", tone: "mistake" },
+  blunder: { label: "Blunder", glyph: "??", tone: "blunder" },
+};
+
+const chess = new Chess();
+const engine = new Engine(ENGINE_URL);
+
+// fen -> { whiteCp | whiteMate, bestUci }
+const analysis = new Map();
+
+const state = {
+  depth: 12,
+  hints: true,
+  token: 0,
+  status: "loading",
+  everAnalyzed: false,
+  pending: null, // the move waiting for the engine's verdict
+  log: [], // { san, color, quality, loss, bestSan }
+  lastMove: null,
+};
+
+const board = new Chessboard($("board"), {
+  position: chess.fen(),
+  orientation: COLOR.white,
+  responsive: true,
+  assetsUrl: "/node_modules/cm-chessboard/assets/",
+  style: {
+    cssClass: "kibitz",
+    borderType: "none",
+    showCoordinates: true,
+    animationDuration: 180,
+  },
+  extensions: [
+    { class: Markers, props: { autoMarkers: null } },
+    { class: Arrows, props: {} },
+    { class: PromotionDialog, props: {} },
+  ],
+});
+
+/* Move input */
+
+board.enableMoveInput((event) => {
+  switch (event.type) {
+    case INPUT_EVENT_TYPE.moveInputStarted: {
+      const moves = chess.moves({ square: event.squareFrom, verbose: true });
+      if (moves.length) board.addLegalMovesMarkers(moves);
+      return true;
+    }
+    case INPUT_EVENT_TYPE.validateMoveInput: {
+      const candidates = chess
+        .moves({ square: event.squareFrom, verbose: true })
+        .filter((move) => move.to === event.squareTo);
+      if (!candidates.length) return false;
+      if (candidates.some((move) => move.promotion)) {
+        board.showPromotionDialog(event.squareTo, chess.turn(), (result) => {
+          if (result.type === PROMOTION_DIALOG_RESULT_TYPE.pieceSelected) {
+            playMove(event.squareFrom, event.squareTo, result.piece.charAt(1));
+          }
+        });
+        return false;
+      }
+      return true;
+    }
+    case INPUT_EVENT_TYPE.moveInputFinished: {
+      board.removeLegalMovesMarkers();
+      if (event.squareFrom && event.squareTo && !board.isPromotionDialogShown()) {
+        playMove(event.squareFrom, event.squareTo);
+      }
+      return true;
+    }
+    case INPUT_EVENT_TYPE.moveInputCanceled: {
+      board.removeLegalMovesMarkers();
+      return true;
+    }
+  }
+  return true;
+}, null);
+
+/* Game flow */
+
+function playMove(from, to, promotion) {
+  const beforeFen = chess.fen();
+  const move = chess.move({ from, to, promotion });
+  if (!move) return;
+
+  state.log.push({ san: move.san, color: move.color, quality: null, loss: null, bestSan: null });
+  state.pending = {
+    index: state.log.length - 1,
+    beforeFen,
+    afterFen: chess.fen(),
+    color: move.color,
+    uci: `${move.from}${move.to}${move.promotion || ""}`,
+  };
+  syncLastMove();
+
+  board.setPosition(chess.fen(), true);
+  render();
+  analyzePosition();
+}
+
+async function analyzePosition() {
+  const fen = chess.fen();
+  if (chess.isGameOver()) {
+    render();
+    return;
+  }
+  const token = ++state.token;
+  setStatus(state.everAnalyzed ? "thinking" : "loading");
+  let result;
+  try {
+    result = await engine.analyze(fen, state.depth);
+  } catch {
+    setStatus("error");
+    return;
+  }
+  if (!result || token !== state.token) return;
+
+  const entry = evalEntry(result.info, fen);
+  entry.bestUci = result.bestMove;
+  analysis.set(fen, entry);
+  state.everAnalyzed = true;
+  setStatus("ready");
+  classifyPending();
+  render();
+}
+
+function classifyPending() {
+  const pending = state.pending;
+  if (!pending) return;
+  const before = analysis.get(pending.beforeFen);
+  const after = analysis.get(pending.afterFen);
+  if (!before || !after) return;
+
+  const sign = pending.color === "w" ? 1 : -1;
+  const bestScore = scoreOf(before) * sign;
+  const playedScore = scoreOf(after) * sign;
+  const loss = Math.max(0, bestScore - playedScore);
+  const record = state.log[pending.index];
+  record.loss = loss;
+  record.quality = qualityOf(loss, pending.uci === before.bestUci);
+  record.bestSan = before.bestUci ? sanForUci(pending.beforeFen, before.bestUci) : null;
+  state.pending = null;
+}
+
+function qualityOf(loss, enginePick) {
+  if (enginePick || loss < 0.15) return "best";
+  if (loss < 0.45) return "good";
+  if (loss < 0.9) return "inaccuracy";
+  if (loss < 2.2) return "mistake";
+  return "blunder";
+}
+
+function undo() {
+  if (!state.log.length) return;
+  chess.undo();
+  state.log.pop();
+  state.pending = null;
+  syncLastMove();
+  board.setPosition(chess.fen(), true);
+  render();
+  analyzePosition();
+}
+
+function newGame() {
+  chess.reset();
+  state.log = [];
+  state.pending = null;
+  state.lastMove = null;
+  board.setPosition(chess.fen(), true);
+  board.setOrientation(COLOR.white);
+  render();
+  analyzePosition();
+}
+
+function flip() {
+  board.setOrientation(board.getOrientation() === COLOR.white ? COLOR.black : COLOR.white);
+}
+
+function syncLastMove() {
+  const history = chess.history({ verbose: true });
+  const last = history[history.length - 1];
+  state.lastMove = last ? { from: last.from, to: last.to } : null;
+}
+
+/* Engine values */
+
+function evalEntry(info, fen) {
+  const whiteToMove = fen.split(" ")[1] === "w";
+  const sign = whiteToMove ? 1 : -1;
+  const entry = {};
+  if (info?.mate !== undefined) entry.whiteMate = info.mate * sign;
+  else entry.whiteCp = (info?.cp ?? 0) * sign;
+  return entry;
+}
+
+function scoreOf(entry) {
+  if (!entry) return null;
+  if (entry.whiteMate !== undefined) {
+    return Math.sign(entry.whiteMate) * (10 - Math.min(Math.abs(entry.whiteMate), 9));
+  }
+  return Math.max(-15, Math.min(15, entry.whiteCp / 100));
+}
+
+function evalText(entry) {
+  if (!entry) return "·";
+  if (entry.whiteMate !== undefined) {
+    return `${entry.whiteMate > 0 ? "" : "-"}M${Math.abs(entry.whiteMate)}`;
+  }
+  const pawns = entry.whiteCp / 100;
+  return `${pawns >= 0 ? "+" : "−"}${Math.abs(pawns).toFixed(1)}`;
+}
+
+function evalPercent(entry) {
+  if (!entry) return 50;
+  if (entry.whiteMate !== undefined) return entry.whiteMate > 0 ? 100 : 0;
+  return 50 + 50 * (2 / (1 + Math.exp(-0.00368 * entry.whiteCp)) - 1);
+}
+
+function sanForUci(fen, uci) {
+  try {
+    const probe = new Chess(fen);
+    const move = probe.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+    return move ? move.san : uci;
+  } catch {
+    return uci;
+  }
+}
+
+/* Rendering */
+
+function setStatus(status) {
+  state.status = status;
+  $("status-dot").className = `status-dot ${status}`;
+  const texts = {
+    loading: "Waking the engine…",
+    thinking: "Reading the position…",
+    ready: `Stockfish 19 · depth ${state.depth}`,
+    error: "Engine failed to load",
+  };
+  $("status-text").textContent = texts[status];
+}
+
+function render() {
+  const entry = analysis.get(chess.fen());
+  const gameOver = chess.isGameOver();
+
+  $("turn-dot").className = "turn-dot" + (gameOver ? " none" : chess.turn() === "b" ? " black" : "");
+  $("turn-label").textContent = gameOver
+    ? gameOverText()
+    : `${chess.turn() === "w" ? "White" : "Black"} to move`;
+
+  if (gameOver) {
+    const checkmate = chess.isCheckmate();
+    $("eval-fill").style.height = checkmate ? (chess.turn() === "w" ? "0%" : "100%") : "50%";
+    $("eval-text").textContent = checkmate ? (chess.turn() === "w" ? "0-1" : "1-0") : "½-½";
+  } else {
+    $("eval-fill").style.height = `${evalPercent(entry)}%`;
+    $("eval-text").textContent = evalText(entry);
+  }
+
+  $("undo").disabled = state.log.length === 0;
+
+  renderHint(entry, gameOver);
+  renderFeedback();
+  renderMoves();
+  renderMarkers(entry);
+}
+
+function renderHint(entry, gameOver) {
+  const card = $("hint-card");
+  if (gameOver) {
+    card.innerHTML = `
+      <div class="hint-top"><span>Game over</span></div>
+      <div class="hint-move">${gameOverTitle()}</div>
+      <p class="hint-note">${gameOverNote()}</p>`;
+    return;
+  }
+
+  const side = chess.turn() === "w" ? "White" : "Black";
+
+  if (!state.hints) {
+    card.innerHTML = `
+      <div class="hint-top"><span>Best for ${side}</span></div>
+      <p class="hint-note quiet">Hints are hidden. Flip the switch to see the engine's pick.</p>`;
+    return;
+  }
+
+  if (!entry) {
+    card.innerHTML = `
+      <div class="hint-top"><span>Best for ${side}</span></div>
+      <p class="hint-note">Reading the position…</p>`;
+    return;
+  }
+
+  const san = entry.bestUci ? sanForUci(chess.fen(), entry.bestUci) : "…";
+  card.innerHTML = `
+    <div class="hint-top"><span>Best for ${side}</span><span class="hint-eval">${evalText(entry)}</span></div>
+    <div class="hint-move">${san}</div>
+    <p class="hint-note">Stockfish at depth ${state.depth}</p>`;
+}
+
+function renderFeedback() {
+  const box = $("feedback");
+  if (state.pending) {
+    box.innerHTML = `<p class="thinking">Checking ${state.log[state.pending.index].san}…</p>`;
+    return;
+  }
+
+  const last = state.log[state.log.length - 1];
+  if (!last) {
+    box.innerHTML = `<p>Make a move and the coach will compare it with the engine's pick.</p>`;
+    return;
+  }
+  if (!last.quality) {
+    box.innerHTML = `<p>You played <strong>${last.san}</strong>.</p>`;
+    return;
+  }
+
+  const quality = QUALITY[last.quality];
+  const loss = last.loss !== null && last.loss >= 0.05 ? `−${last.loss.toFixed(2)}` : "";
+
+  if (last.quality === "best") {
+    box.innerHTML = `
+      <p>You played <strong>${last.san}</strong>, the engine's pick.</p>
+      <div class="feedback-meta"><span class="quality ${quality.tone}">${quality.label}</span></div>`;
+    return;
+  }
+
+  box.innerHTML = `
+    <p>You played <strong>${last.san}</strong>.${last.bestSan ? ` Best was <strong>${last.bestSan}</strong>.` : ""}</p>
+    <div class="feedback-meta">
+      <span class="quality ${quality.tone}">${quality.label}</span>
+      ${loss ? `<span class="loss">${loss}</span>` : ""}
+    </div>`;
+}
+
+function renderMoves() {
+  $("moves-empty").hidden = state.log.length > 0;
+  const rows = [];
+  for (let i = 0; i < state.log.length; i += 2) {
+    rows.push(`<li>
+      <span class="move-num">${i / 2 + 1}.</span>
+      ${moveCell(state.log[i])}
+      ${state.log[i + 1] ? moveCell(state.log[i + 1]) : "<span></span>"}
+    </li>`);
+  }
+  const list = $("moves");
+  list.innerHTML = rows.join("");
+  list.scrollTop = list.scrollHeight;
+}
+
+function moveCell(record) {
+  const quality = record.quality ? QUALITY[record.quality] : null;
+  return `<span class="move-cell"><span>${record.san}</span>${
+    quality ? `<span class="move-glyph ${quality.tone}">${quality.glyph}</span>` : ""
+  }</span>`;
+}
+
+function renderMarkers(entry) {
+  board.removeArrows();
+  board.removeMarkers(MARKER_TYPE.frame);
+  if (state.lastMove) {
+    board.addMarker(MARKER_TYPE.frame, state.lastMove.from);
+    board.addMarker(MARKER_TYPE.frame, state.lastMove.to);
+  }
+  if (state.hints && entry?.bestUci && !chess.isGameOver()) {
+    board.addArrow(ARROW_TYPE.default, entry.bestUci.slice(0, 2), entry.bestUci.slice(2, 4));
+  }
+}
+
+function gameOverTitle() {
+  if (chess.isCheckmate()) return "Checkmate";
+  if (chess.isStalemate()) return "Stalemate";
+  return "Draw";
+}
+
+function gameOverText() {
+  if (chess.isCheckmate()) return `${chess.turn() === "w" ? "Black" : "White"} wins`;
+  if (chess.isStalemate()) return "Stalemate";
+  return "Draw";
+}
+
+function gameOverNote() {
+  if (chess.isCheckmate()) {
+    return `${chess.turn() === "w" ? "Black" : "White"} wins. Start a new game when you're ready.`;
+  }
+  if (chess.isStalemate()) return "No legal moves, and the king is not in check.";
+  if (chess.isThreefoldRepetition()) return "Threefold repetition.";
+  if (chess.isInsufficientMaterial()) return "Neither side has enough material to mate.";
+  if (chess.isDrawByFiftyMoves?.()) return "Fifty moves without a pawn move or capture.";
+  return "The game is drawn.";
+}
+
+/* Controls */
+
+$("new-game").addEventListener("click", newGame);
+$("undo").addEventListener("click", undo);
+$("flip").addEventListener("click", flip);
+
+$("hints-toggle").addEventListener("change", (event) => {
+  state.hints = event.target.checked;
+  render();
+});
+
+$("depth").addEventListener("change", (event) => {
+  state.depth = Number(event.target.value);
+  analysis.delete(chess.fen());
+  setStatus(state.status === "error" ? "error" : "ready");
+  analyzePosition();
+});
+
+engine.onError = () => setStatus("error");
+
+/* Start */
+
+render();
+analyzePosition();
+
+// Handy for poking at the app from the console or an automated browser.
+window.kibitz = { chess, board, playMove, undo, newGame, state };

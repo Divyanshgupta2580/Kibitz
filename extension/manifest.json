@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Kibitz",
+  "version": "0.1.0",
+  "description": "Best-move arrows for lichess, powered by Stockfish running on your machine.",
+  "content_scripts": [
+    {
+      "matches": ["https://lichess.org/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "host_permissions": ["http://localhost:4173/*"]
+}

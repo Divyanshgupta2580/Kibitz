@@ -1,0 +1,92 @@
+# Kibitz
+
+A friendly chess coach. It shows the engine's best moves as arrows, right on
+the board you're already playing on.
+
+Two ways to use it:
+
+## 1. The lichess extension
+
+The point of the project. You play a friendly game on lichess.org; green
+numbered arrows show your best moves over the real lichess board, and
+Stockfish runs on your machine.
+
+### Install (Helium / Chrome, one time)
+
+1. Keep the coach server running: `npm start` (it hosts Stockfish).
+2. Open `chrome://extensions` and turn on Developer mode.
+3. Click "Load unpacked" and pick the `extension/` folder.
+4. Play on lichess. A small "K" button appears on the board.
+
+After editing `overlay.js` or `extension/driver.js`, rebuild with
+`npm run build:ext` and press the reload button on the extension card.
+
+### How it fits together
+
+- `overlay.js` draws on the board: ranked green arrows with number badges,
+  a matching ranked list, the eval chip, and the settings panel. It reads the
+  shown position from the page (FEN field on analysis pages, move list on
+  game pages).
+- `extension/driver.js` watches the board and asks the local server for a
+  hint whenever the position changes.
+- `server.js` hosts Stockfish (WASM in Node) behind `/api/hint`.
+- `extension/content.js` is generated: `overlay.js` + `driver.js`.
+
+Settings live behind the "K" button on the board:
+
+- Top moves: 1 to 5 (default 3). Arrow 1 is the brightest and thickest, and
+  the number badge tells the arrows apart.
+- Opponent hints: off by default, so the board stays clean during their turn.
+- Depth: engine depth (default 12).
+
+They are also available as an API, persisted in the tab's localStorage:
+
+```js
+__kibitzOverlay.configure({ multiPv: 2, showOpponent: true, depth: 10 })
+```
+
+`myColor` defaults to `"auto"`, which follows the board orientation (i.e.
+your color in a game).
+
+### The no-install alternative
+
+The same overlay can be injected into a lichess tab through opencode browse
+without the extension. The catch: it disappears on reload. The extension is
+the version that stays.
+
+## 2. The standalone coach board
+
+A local board for playing a friend on one screen, with the same engine
+feedback: best-move arrow, move verdicts (Best, Good, Inaccuracy, Mistake,
+Blunder), eval rail and notation.
+
+Open http://localhost:4173 after `npm start`.
+
+## The hint API
+
+`server.js` also hosts Stockfish (WASM, in Node) behind:
+
+```
+GET /api/hint?fen=<fen>&depth=12&multipv=3
+GET /api/hint?moves=e4,e5,Nf3&depth=12&multipv=3
+```
+
+It returns the FEN, side to move, and ranked lines with SAN, eval and the
+best move. Useful for scripts and for the automation-driven variant of the
+overlay.
+
+## Layout
+
+- `server.js` - static files + Stockfish hint API
+- `overlay.js` - lichess board overlay: position reading, arrows, settings
+- `extension/` - the MV3 extension (`manifest.json`, `driver.js`, generated `content.js`)
+- `scripts/build-extension.mjs` - concatenates `overlay.js` + `driver.js`
+- `coach.js` - in-page Stockfish worker + auto-update loop (no-install injection)
+- `app.js`, `index.html`, `styles.css`, `engine.js` - the standalone coach board
+
+## Good next steps
+
+- Verdict for your own moves on lichess too (not just the best-move arrows).
+- Play against the coach at a reduced skill level.
+- Explain why a move is bad (pin, hanging piece, missed tactic).
+- Save or export the game as PGN.

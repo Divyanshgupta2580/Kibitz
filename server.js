@@ -1,0 +1,258 @@
+// Local coach server: static files, plus a Stockfish-backed hint API
+// that the lichess overlay calls.
+import http from "node:http";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { spawn } from "node:child_process";
+import readline from "node:readline";
+import { Chess } from "chess.js";
+
+const require = createRequire(import.meta.url);
+const initStockfish = require("stockfish");
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const port = Number(process.env.PORT) || 4173;
+
+/* Stockfish, one search at a time */
+
+// The engine runs as a child process so its output arrives line by line.
+const engineProcess = spawn(process.execPath, [initStockfish.findEngine("lite-single")], {
+  stdio: "pipe",
+});
+readline.createInterface({ input: engineProcess.stdout }).on("line", onEngineLine);
+engineProcess.stderr.on("data", (chunk) => console.error("engine stderr:", chunk.toString()));
+engineProcess.on("exit", (code) => console.error("engine exited with", code));
+const sendEngine = (command) => engineProcess.stdin.write(`${command}\n`);
+
+const engineQueue = [];
+let engineSearch = null;
+let engineReady = false;
+
+function onEngineLine(rawLine) {
+  const line = String(rawLine).trim();
+  if (process.env.KIBITZ_DEBUG) console.log("engine:", line);
+  if (line === "uciok") {
+    sendEngine("setoption name Hash value 32");
+    sendEngine("isready");
+    return;
+  }
+  if (line === "readyok") {
+    engineReady = true;
+    drainEngine();
+    return;
+  }
+  if (line.startsWith("info ")) {
+    if (engineSearch) readEngineInfo(engineSearch, line);
+    return;
+  }
+  if (line.startsWith("bestmove")) {
+    const search = engineSearch;
+    engineSearch = null;
+    if (search) {
+      const uci = line.split(/\s+/)[1];
+      const lines = Object.entries(search.lines)
+        .map(([rank, slot]) => ({ rank: Number(rank), ...slot }))
+        .sort((a, b) => a.rank - b.rank);
+      search.resolve(uci && uci !== "(none)" ? { uci, lines } : null);
+    }
+    drainEngine();
+  }
+}
+
+function readEngineInfo(search, line) {
+  const rank = Number(/ multipv (\d+)/.exec(line)?.[1] ?? 1);
+  const slot = search.lines[rank] || (search.lines[rank] = { pv: [] });
+  const depth = / depth (\d+)/.exec(line);
+  const cp = / score cp (-?\d+)/.exec(line);
+  const mate = / score mate (-?\d+)/.exec(line);
+  const pv = / pv (.+)$/.exec(line);
+  if (depth) slot.depth = Number(depth[1]);
+  if (cp) {
+    slot.cp = Number(cp[1]);
+    slot.mate = undefined;
+  }
+  if (mate) {
+    slot.mate = Number(mate[1]);
+    slot.cp = undefined;
+  }
+  if (pv) slot.pv = pv[1].trim().split(" ");
+}
+
+function drainEngine() {
+  if (!engineReady || engineSearch || !engineQueue.length) return;
+  engineSearch = engineQueue.shift();
+  sendEngine(`setoption name MultiPV value ${engineSearch.multipv}`);
+  sendEngine(`position fen ${engineSearch.fen}`);
+  sendEngine(`go depth ${engineSearch.depth}`);
+}
+
+function search(fen, depth, multipv = 1) {
+  return new Promise((resolve) => {
+    engineQueue.push({ fen, depth, multipv, lines: {}, resolve });
+    drainEngine();
+  });
+}
+
+sendEngine("uci");
+
+/* Hint cache */
+
+const hintCache = new Map();
+const HINT_CACHE_LIMIT = 300;
+
+/* Hint API */
+
+async function buildHint(url) {
+  const depth = Math.min(18, Math.max(6, Number(url.searchParams.get("depth")) || 12));
+  const multipv = Math.min(5, Math.max(1, Number(url.searchParams.get("multipv")) || 3));
+  let fen;
+
+  const movesParam = url.searchParams.get("moves");
+  const fenParam = url.searchParams.get("fen");
+  try {
+    if (movesParam) {
+      const game = new Chess();
+      for (const san of movesParam.split(",").filter(Boolean)) {
+        try {
+          game.move(san);
+        } catch {
+          break; // stop at the first move that does not replay
+        }
+      }
+      fen = game.fen();
+    } else if (fenParam) {
+      fen = new Chess(fenParam).fen();
+    } else {
+      fen = new Chess().fen();
+    }
+  } catch {
+    return { error: "invalid position" };
+  }
+
+  const key = `${fen}|${depth}|${multipv}`;
+  if (hintCache.has(key)) return hintCache.get(key);
+
+  const result = await search(fen, depth, multipv);
+  const turn = new Chess(fen).turn();
+
+  const lines = (result?.lines ?? [])
+    .map((slot) => describeLine(fen, slot, turn))
+    .filter(Boolean);
+  if (lines.length && result.uci) lines[0].uci = result.uci;
+
+  const payload = {
+    fen,
+    turn,
+    depth,
+    best: lines[0] ?? null,
+    lines,
+    eval: lines[0] ? { cp: lines[0].cp, mate: lines[0].mate, whitePovCp: lines[0].whitePovCp, whitePovMate: lines[0].whitePovMate, text: lines[0].text } : null,
+  };
+
+  hintCache.set(key, payload);
+  if (hintCache.size > HINT_CACHE_LIMIT) {
+    hintCache.delete(hintCache.keys().next().value);
+  }
+  return payload;
+}
+
+function evalText(whitePovCp, whitePovMate) {
+  if (whitePovMate !== null) return `${whitePovMate > 0 ? "" : "-"}M${Math.abs(whitePovMate)}`;
+  if (whitePovCp === null) return "·";
+  return `${whitePovCp >= 0 ? "+" : "−"}${(Math.abs(whitePovCp) / 100).toFixed(1)}`;
+}
+
+function describeLine(fen, slot, turn) {
+  const uci = slot.pv?.[0];
+  if (!uci) return null;
+  const probe = new Chess(fen);
+  let san = null;
+  try {
+    san = probe.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] })?.san ?? null;
+  } catch {
+    // leave san null for positions the move parser rejects
+  }
+  const cp = slot.cp ?? null;
+  const mate = slot.mate ?? null;
+  const sign = turn === "w" ? 1 : -1;
+  const whitePovCp = cp === null ? null : cp * sign;
+  const whitePovMate = mate === null ? null : mate * sign;
+  return {
+    rank: slot.rank,
+    uci,
+    san,
+    cp,
+    mate,
+    whitePovCp,
+    whitePovMate,
+    text: evalText(whitePovCp, whitePovMate),
+  };
+}
+
+/* Static files */
+
+const types = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".wasm": "application/wasm",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+const server = http.createServer(async (req, res) => {
+  res.setHeader("access-control-allow-origin", "*");
+  res.setHeader("access-control-allow-headers", "content-type");
+  res.setHeader("access-control-allow-private-network", "true");
+
+  if (req.method === "OPTIONS") {
+    res.writeHead(204).end();
+    return;
+  }
+
+  const url = new URL(req.url, `http://${req.headers.host}`);
+
+  if (url.pathname === "/api/hint") {
+    try {
+      const payload = await buildHint(url);
+      res.writeHead(payload.error ? 400 : 200, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify(payload));
+    } catch (error) {
+      console.error("hint failed", error);
+      res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ error: "engine error" }));
+    }
+    return;
+  }
+
+  let file = decodeURIComponent(url.pathname);
+  if (file.endsWith("/")) file += "index.html";
+  const full = path.join(root, path.normalize(file));
+
+  if (!full.startsWith(root + path.sep)) {
+    res.writeHead(403).end("forbidden");
+    return;
+  }
+
+  try {
+    const body = await readFile(full);
+    res.writeHead(200, {
+      "content-type": types[path.extname(full)] || "application/octet-stream",
+      "cache-control": "no-cache",
+    });
+    res.end(body);
+  } catch {
+    res.writeHead(404, { "content-type": "text/plain" }).end("not found");
+  }
+});
+
+server.listen(port, "127.0.0.1", () => {
+  console.log(`Kibitz on http://localhost:${port}`);
+});
