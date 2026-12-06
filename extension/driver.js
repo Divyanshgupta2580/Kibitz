@@ -8,9 +8,11 @@
   let lastKey = "";
   let timer = null;
   let retryTimer = null;
+  let errorTimer = null;
   let seq = 0;
   let requestSeq = 0;
   let warnedOffline = false;
+  let lastBoardSignature = "";
 
   // Debug breadcrumb readable from the page DOM, so the running content
   // script can be inspected without the extension devtools.
@@ -35,6 +37,20 @@
       if (node.nodeType === 1 && (node.matches?.("cg-board, .cg-wrap") || node.querySelector?.("cg-board"))) return true;
     }
     return false;
+  }
+
+  // Cheap fingerprint of what the board shows. Used as a polling fallback so
+  // a missed mutation cannot leave the arrows stuck on an old position.
+  function boardSignature() {
+    const board = document.querySelector("cg-board");
+    if (!board) return "";
+    const pieces = [...board.querySelectorAll("piece")]
+      .map((piece) => `${piece.className}|${piece.getAttribute("style") || ""}`)
+      .join(";");
+    const last = [...board.querySelectorAll("square.last-move")]
+      .map((square) => square.getAttribute("style") || "")
+      .join(";");
+    return `${pieces}#${last}`;
   }
 
   function requestHint(position, depth, multipv) {
@@ -88,6 +104,11 @@
     try {
       const quick = await requestHint(query, quickDepth, config.multiPv);
       if (id !== seq) return;
+      if (quick.cancelled) {
+        lastKey = "";
+        retry();
+        return status("cancelled");
+      }
       warnedOffline = false;
       overlay.draw(quick);
       status(`drawn-quick:${quick.lines?.length ?? 1}`);
@@ -100,6 +121,11 @@
         warnedOffline = true;
         console.warn("Kibitz: hint server unreachable. Is `npm start` running on localhost:4173, and is localhost access allowed for lichess.org?");
       }
+      clearTimeout(errorTimer);
+      errorTimer = setTimeout(() => {
+        lastKey = "";
+        tick();
+      }, 2000);
       return;
     }
 
@@ -107,6 +133,7 @@
       try {
         const full = await requestHint(query, config.depth, config.multiPv);
         if (id !== seq) return;
+        if (full.cancelled) return status("deep-cancelled");
         overlay.draw(full);
         status(`drawn:${full.lines?.length ?? 1}`);
       } catch (error) {
@@ -136,6 +163,16 @@
     attributes: true,
     attributeFilter: ["style", "class"],
   });
+
+  // Polling fallback: if the board changed but no mutation was delivered
+  // (or the filter missed one), the arrows still refresh within a second.
+  setInterval(() => {
+    if (document.hidden) return;
+    const signature = boardSignature();
+    if (!signature || signature === lastBoardSignature) return;
+    lastBoardSignature = signature;
+    schedule();
+  }, 800);
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) schedule();

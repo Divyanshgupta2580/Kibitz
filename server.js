@@ -18,18 +18,49 @@ const port = Number(process.env.PORT) || 4173;
 /* Stockfish, one search at a time */
 
 // The engine runs as a child process so its output arrives line by line.
-const engineProcess = spawn(process.execPath, [initStockfish.findEngine("lite-single")], {
-  stdio: "pipe",
-});
-readline.createInterface({ input: engineProcess.stdout }).on("line", onEngineLine);
-engineProcess.stderr.on("data", (chunk) => console.error("engine stderr:", chunk.toString()));
-engineProcess.on("exit", (code) => console.error("engine exited with", code));
-const sendEngine = (command) => engineProcess.stdin.write(`${command}\n`);
+// If it crashes, pending searches are failed and a fresh engine is started,
+// so one bad search cannot take the coach offline for the rest of the game.
+let engineProcess = null;
 
 const engineQueue = [];
 let engineSearch = null;
 let engineReady = false;
 const clientSeq = new Map();
+const SEARCH_TIMEOUT_MS = 25000;
+
+function sendEngine(command) {
+  try {
+    engineProcess?.stdin.write(`${command}\n`);
+  } catch (error) {
+    console.error("engine write failed:", error?.message || error);
+  }
+}
+
+function startEngine() {
+  engineReady = false;
+  let stderrTail = "";
+  engineProcess = spawn(process.execPath, [initStockfish.findEngine("lite-single")], {
+    stdio: "pipe",
+  });
+  readline.createInterface({ input: engineProcess.stdout }).on("line", onEngineLine);
+  engineProcess.stderr.on("data", (chunk) => {
+    stderrTail = (stderrTail + String(chunk)).slice(-4000);
+  });
+  engineProcess.on("exit", (code, signal) => {
+    console.error(`engine exited with code ${code} signal ${signal} - restarting`);
+    const tail = stderrTail.replace(/\s+/g, " ").trim().slice(-600);
+    if (tail) console.error("engine stderr tail:", tail);
+    engineReady = false;
+    if (engineSearch) {
+      clearTimeout(engineSearch.timer);
+      engineSearch.resolve(null);
+      engineSearch = null;
+    }
+    for (const queued of engineQueue.splice(0)) queued.resolve(null);
+    setTimeout(startEngine, 1000);
+  });
+  sendEngine("uci");
+}
 
 // A newer request from the same tab supersedes its older ones: stale
 // searches are stopped so the engine always works on the latest position.
@@ -74,6 +105,7 @@ function onEngineLine(rawLine) {
     const search = engineSearch;
     engineSearch = null;
     if (search) {
+      clearTimeout(search.timer);
       if (search.cancelled) {
         search.resolve(null);
       } else {
@@ -110,9 +142,20 @@ function readEngineInfo(search, line) {
 function drainEngine() {
   if (!engineReady || engineSearch || !engineQueue.length) return;
   engineSearch = engineQueue.shift();
-  sendEngine(`setoption name MultiPV value ${engineSearch.multipv}`);
-  sendEngine(`position fen ${engineSearch.fen}`);
-  sendEngine(`go depth ${engineSearch.depth}`);
+  const search = engineSearch;
+  if (process.env.KIBITZ_DEBUG) {
+    console.log(`go depth=${search.depth} multipv=${search.multipv} client=${search.client || "-"} seq=${search.seq}`);
+  }
+  sendEngine(`setoption name MultiPV value ${search.multipv}`);
+  sendEngine(`position fen ${search.fen}`);
+  sendEngine(`go depth ${search.depth}`);
+  // Watchdog: an engine that stops answering must not block every later hint.
+  search.timer = setTimeout(() => {
+    if (engineSearch === search && !search.cancelled) {
+      search.cancelled = true;
+      sendEngine("stop");
+    }
+  }, SEARCH_TIMEOUT_MS);
 }
 
 function search(fen, depth, multipv = 1, client = "", seq = 0) {
@@ -122,18 +165,51 @@ function search(fen, depth, multipv = 1, client = "", seq = 0) {
   });
 }
 
-sendEngine("uci");
+startEngine();
 
 /* Hint cache */
 
 const hintCache = new Map();
 const HINT_CACHE_LIMIT = 300;
 
+// Stockfish's WASM build aborts on impossible positions (for example nine
+// pawns), which used to take the whole coach down. Reject those first.
+function plausibleFen(fen) {
+  const [placement] = fen.split(" ");
+  const rows = placement.split("/");
+  if (rows.length !== 8) return false;
+  const pawns = { w: 0, b: 0 };
+  const kings = { w: 0, b: 0 };
+  for (let row = 0; row < 8; row++) {
+    let squares = 0;
+    for (const char of rows[row]) {
+      if (/\d/.test(char)) {
+        squares += Number(char);
+        continue;
+      }
+      squares++;
+      if (!/[prnbqkPRNBQK]/.test(char)) return false;
+      if (char === "K") kings.w++;
+      else if (char === "k") kings.b++;
+      else if (char === "P" || char === "p") {
+        const rank = 7 - row;
+        if (rank === 0 || rank === 7) return false;
+        pawns[char === "P" ? "w" : "b"]++;
+      }
+    }
+    if (squares !== 8) return false;
+  }
+  return kings.w === 1 && kings.b === 1 && pawns.w <= 8 && pawns.b <= 8;
+}
+
 /* Hint API */
 
 async function buildHint(url, headers = {}) {
   const depth = Math.min(18, Math.max(6, Number(url.searchParams.get("depth")) || 12));
   const multipv = Math.min(5, Math.max(1, Number(url.searchParams.get("multipv")) || 3));
+  if (process.env.KIBITZ_DEBUG) {
+    console.log(`hint depth=${depth} multipv=${multipv} client=${headers["x-kibitz-client"] || "-"} seq=${headers["x-kibitz-seq"] || 0}`);
+  }
   let fen;
 
   const movesParam = url.searchParams.get("moves");
@@ -159,6 +235,8 @@ async function buildHint(url, headers = {}) {
   }
 
   const key = `${fen}|${depth}|${multipv}`;
+  if (process.env.KIBITZ_DEBUG) console.log(`hint fen=${fen}`);
+  if (!plausibleFen(fen)) return { error: "invalid position" };
   if (hintCache.has(key)) return hintCache.get(key);
 
   const client = String(headers["x-kibitz-client"] || "").slice(0, 64);

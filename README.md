@@ -41,6 +41,32 @@ After editing `overlay.js` or `extension/driver.js`, rebuild with
 - Hint responses are cached by the browser and the server, so revisiting a
   position is instant.
 
+### Reliability
+
+- The server rejects impossible positions before they reach Stockfish (the
+  WASM engine aborts on those).
+- If the engine process does die, the server fails pending searches and
+  starts a fresh engine within about a second.
+- A search that stops answering is stopped by a watchdog instead of blocking
+  every later hint.
+
+### Moving the panel
+
+Drag the "K" button anywhere on the board; the settings panel follows it and
+the position is remembered. Clicking without dragging opens the panel.
+
+The panel also shows win odds for the current analysis (lichess's
+winning-chances curve) plus the eval score, next to the usual settings.
+
+### Development harness
+
+`dev/harness.html` is a small local page that mimics a lichess board, for
+testing the overlay without a real game:
+
+```
+http://localhost:4173/dev/harness.html
+```
+
 ### How it fits together
 
 - `overlay.js` draws on the board: ranked green arrows with number badges,

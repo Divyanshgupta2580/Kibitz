@@ -4,11 +4,11 @@
 (() => {
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
-  const BUILD = "0.3.1";
+  const BUILD = "0.4.0";
 
   globalThis.__kibitzOverlay?.destroy();
 
-  const defaults = { multiPv: 3, showOpponent: false, myColor: "auto", depth: 12 };
+  const defaults = { multiPv: 3, showOpponent: false, myColor: "auto", depth: 12, uiPos: null };
   let config = { ...defaults };
   try {
     config = { ...config, ...JSON.parse(localStorage.getItem(CONFIG_KEY) || "{}") };
@@ -379,6 +379,7 @@
     const svg = ensureSvg(board.parentElement);
     while (svg.firstChild) svg.removeChild(svg.firstChild);
     if (!data) return true;
+    updateOdds(data);
 
     if (data.error) {
       drawChip(svg, { san: data.message || "coach offline" }, "error", 1, "#c96a5b");
@@ -425,8 +426,9 @@
     style.textContent = `
       .kibitz-toggle { position:absolute; top:8px; right:8px; z-index:12; width:26px; height:26px; border-radius:50%;
         border:1px solid #463d2e; background:rgba(20,17,12,.85); color:#d9a84e; font:700 12px/1 system-ui;
-        cursor:pointer; display:grid; place-items:center; padding:0; opacity:.6; transition:opacity .15s; }
+        cursor:grab; display:grid; place-items:center; padding:0; opacity:.6; transition:opacity .15s; touch-action:none; }
       .kibitz-toggle:hover, .kibitz-toggle:focus-visible { opacity:1; outline:2px solid #d9a84e; outline-offset:1px; }
+      .kibitz-toggle.dragging { cursor:grabbing; opacity:1; }
       .kibitz-panel { position:absolute; top:40px; right:8px; z-index:12; width:208px; padding:12px; border-radius:10px;
         border:1px solid #463d2e; background:rgba(20,17,12,.96); display:flex; flex-direction:column; gap:10px;
         box-shadow:0 6px 20px rgba(0,0,0,.35); }
@@ -440,9 +442,140 @@
       .kibitz-panel select { background:#14110c; color:#f1e8d5; border:1px solid #463d2e; border-radius:4px;
         font:500 11px system-ui; padding:2px 4px; }
       .kibitz-panel input { accent-color:#d9a84e; margin:0; }
+      .kibitz-odds { display:flex; flex-direction:column; gap:6px; padding:8px; border-radius:8px;
+        background:rgba(217,168,78,.08); border:1px solid #463d2e; }
+      .kibitz-odds[hidden] { display:none; }
+      .kibitz-odds-head { display:flex; justify-content:space-between; align-items:baseline;
+        font:600 10px/1 system-ui, sans-serif; color:#a89c86; text-transform:uppercase; letter-spacing:.07em; }
+      .kibitz-odds-score { color:#d9a84e; font-size:12px; letter-spacing:0; }
+      .kibitz-odds-bar { position:relative; height:8px; border-radius:4px; background:#2a2318; overflow:hidden; }
+      .kibitz-odds-bar span { position:absolute; top:0; bottom:0; left:0; width:50%; background:#f1e8d5;
+        transition:width .25s ease; }
+      .kibitz-odds-legend { display:flex; justify-content:space-between; font:500 11px/1 system-ui, sans-serif; color:#a89c86; }
+      .kibitz-odds-legend b { color:#f1e8d5; font-weight:600; }
       .kibitz-build { font:500 10px/1.2 system-ui, sans-serif; color:#a89c86; text-align:right; letter-spacing:.02em; }
     `;
     document.head.appendChild(style);
+  }
+
+  function positionPanel(container, button, panel) {
+    const cw = container.getBoundingClientRect();
+    const bw = button.getBoundingClientRect();
+    const panelWidth = panel.offsetWidth || 208;
+    const panelHeight = panel.offsetHeight || 260;
+    let left = bw.left - cw.left;
+    let top = bw.top - cw.top + bw.height + 6;
+    left = Math.min(Math.max(8, left), Math.max(8, cw.width - panelWidth - 8));
+    if (top + panelHeight > cw.height - 8) {
+      top = Math.max(8, bw.top - cw.top - panelHeight - 6);
+    }
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.top = `${Math.round(top)}px`;
+    panel.style.right = "auto";
+  }
+
+  function applyUiPosition(container) {
+    const button = container.querySelector(":scope > .kibitz-toggle");
+    const panel = container.querySelector(":scope > .kibitz-panel");
+    if (!button || !panel) return;
+    if (config.uiPos) {
+      const size = button.offsetWidth || 26;
+      const cw = container.getBoundingClientRect();
+      button.style.left = `${Math.round(config.uiPos.fx * Math.max(0, cw.width - size))}px`;
+      button.style.top = `${Math.round(config.uiPos.fy * Math.max(0, cw.height - size))}px`;
+      button.style.right = "auto";
+    }
+    positionPanel(container, button, panel);
+  }
+
+  // The settings button can be dragged anywhere on the board; the panel
+  // follows it and the spot is remembered per browser.
+  function attachDrag(container, button, panel, onDragEnd) {
+    let drag = null;
+    button.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      const rect = container.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      drag = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        offsetX: event.clientX - box.left,
+        offsetY: event.clientY - box.top,
+        moved: false,
+        rect,
+      };
+      try {
+        button.setPointerCapture?.(event.pointerId);
+      } catch {
+        // synthetic or already-released pointers cannot be captured
+      }
+      event.preventDefault();
+    });
+    button.addEventListener("pointermove", (event) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return;
+      drag.moved = true;
+      button.classList.add("dragging");
+      const size = button.offsetWidth || 26;
+      const left = Math.min(Math.max(0, event.clientX - drag.offsetX - drag.rect.left), Math.max(0, drag.rect.width - size));
+      const top = Math.min(Math.max(0, event.clientY - drag.offsetY - drag.rect.top), Math.max(0, drag.rect.height - size));
+      button.style.left = `${left}px`;
+      button.style.top = `${top}px`;
+      button.style.right = "auto";
+      positionPanel(container, button, panel);
+    });
+    const endDrag = (event) => {
+      if (!drag) return;
+      if (event?.pointerId !== undefined && event.pointerId !== drag.id) return;
+      const moved = drag.moved;
+      const pointerId = drag.id;
+      drag = null;
+      button.classList.remove("dragging");
+      try {
+        button.releasePointerCapture?.(pointerId);
+      } catch {
+        // capture may already be gone
+      }
+      if (!moved) return;
+      onDragEnd?.();
+      const rect = container.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      const maxLeft = Math.max(1, rect.width - box.width);
+      const maxTop = Math.max(1, rect.height - box.height);
+      configure({
+        uiPos: {
+          fx: Math.min(1, Math.max(0, (box.left - rect.left) / maxLeft)),
+          fy: Math.min(1, Math.max(0, (box.top - rect.top) / maxTop)),
+        },
+      });
+    };
+    button.addEventListener("pointerup", endDrag);
+    button.addEventListener("pointercancel", endDrag);
+    button.addEventListener("lostpointercapture", endDrag);
+  }
+
+  // Lichess's winning-chances curve, so "odds" match what lichess shows.
+  function winChance(cp, mate) {
+    if (typeof mate === "number") return mate > 0 ? 100 : 0;
+    if (typeof cp !== "number") return null;
+    return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1);
+  }
+
+  function updateOdds(data) {
+    const box = document.querySelector(".kibitz-panel .kibitz-odds");
+    if (!box) return;
+    const line = data && !data.error && !data.cancelled ? data.lines?.[0] || data.best : null;
+    const white = line ? winChance(line.whitePovCp ?? null, line.whitePovMate ?? null) : null;
+    if (white === null) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.querySelector(".kibitz-odds-white").textContent = `${Math.round(white)}%`;
+    box.querySelector(".kibitz-odds-black").textContent = `${Math.round(100 - white)}%`;
+    box.querySelector(".kibitz-odds-bar span").style.width = `${white.toFixed(1)}%`;
+    box.querySelector(".kibitz-odds-score").textContent = line.text || "";
   }
 
   function ensureUi(container) {
@@ -452,7 +585,7 @@
     button.className = "kibitz-toggle";
     button.type = "button";
     button.textContent = "K";
-    button.title = "Kibitz coach settings";
+    button.title = "Kibitz coach settings (drag to move)";
     button.setAttribute("aria-label", "Kibitz coach settings");
     button.setAttribute("aria-expanded", "false");
 
@@ -460,6 +593,14 @@
     panel.className = "kibitz-panel";
     panel.hidden = true;
     panel.innerHTML = `
+      <div class="kibitz-odds" hidden>
+        <div class="kibitz-odds-head"><span>Win odds</span><span class="kibitz-odds-score"></span></div>
+        <div class="kibitz-odds-bar"><span></span></div>
+        <div class="kibitz-odds-legend">
+          <span>White <b class="kibitz-odds-white">50%</b></span>
+          <span>Black <b class="kibitz-odds-black">50%</b></span>
+        </div>
+      </div>
       <div class="kibitz-row"><span>Top moves</span><div class="kibitz-seg" role="group" aria-label="Number of moves shown">
         ${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-n="${n}">${n}</button>`).join("")}
       </div></div>
@@ -470,10 +611,20 @@
       <div class="kibitz-row"><label for="kibitz-depth">Depth</label><select id="kibitz-depth"></select></div>
       <div class="kibitz-build">Kibitz v${BUILD}</div>`;
 
+    let suppressClick = false;
+    attachDrag(container, button, panel, () => {
+      suppressClick = true;
+    });
+
     button.addEventListener("click", () => {
+      if (suppressClick) {
+        suppressClick = false;
+        return;
+      }
       panel.hidden = !panel.hidden;
       button.setAttribute("aria-expanded", String(!panel.hidden));
       syncPanel();
+      applyUiPosition(container);
     });
     panel.querySelector(".kibitz-seg").addEventListener("click", (event) => {
       const target = event.target.closest("button[data-n]");
@@ -490,6 +641,7 @@
     });
 
     container.append(button, panel);
+    applyUiPosition(container);
     syncPanel();
   }
 
@@ -544,6 +696,7 @@
       ensureSvg(board.parentElement);
       ensureUi(board.parentElement);
     }
+    if (config.uiPos) applyUiPosition(board.parentElement);
   }, 1000);
 
   const initialBoard = findBoard();
