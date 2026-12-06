@@ -26,6 +26,16 @@
     return position.moves.length % 2 === 0 ? "w" : "b";
   }
 
+  // On a live game the running clock is the authoritative side to move.
+  // Last-move squares can be ambiguous during castling or animations.
+  function turnFromClock() {
+    const running = document.querySelector(".rclock.running");
+    if (!running) return null;
+    if (running.classList.contains("rclock-white")) return "w";
+    if (running.classList.contains("rclock-black")) return "b";
+    return null;
+  }
+
   // Lichess mutates the page constantly (clocks, chat, ratings), so only
   // board-related changes are worth reacting to.
   function boardMutation(record) {
@@ -94,7 +104,19 @@
     if (position.transient) retry();
 
     const query = position.fen ? { fen: position.fen } : { moves: position.moves };
-    const turn = turnOf(query);
+    const clockTurn = turnFromClock();
+    if (clockTurn && query.fen) {
+      const parts = query.fen.split(" ");
+      if (parts[1] !== clockTurn) {
+        parts[1] = clockTurn;
+        parts[3] = "-"; // the en passant square belonged to the other turn
+        query.fen = parts.join(" ");
+      }
+    }
+    const turn = clockTurn || turnOf(query);
+    document
+      .querySelector("svg.kibitz-overlay")
+      ?.setAttribute("data-kibitz-turn", `${turn}:${clockTurn ? "clock" : "board"}`);
     const key = JSON.stringify([query, turn, config.multiPv, config.depth, config.showOpponent, config.myColor]);
     if (key === lastKey) {
       // A repaint (page re-render, drag cleanup) can empty our svg without a

@@ -179,6 +179,7 @@ function plausibleFen(fen) {
   const rows = placement.split("/");
   if (rows.length !== 8) return false;
   const pawns = { w: 0, b: 0 };
+  const pieces = { w: 0, b: 0 };
   const kings = { w: 0, b: 0 };
   for (let row = 0; row < 8; row++) {
     let squares = 0;
@@ -189,6 +190,7 @@ function plausibleFen(fen) {
       }
       squares++;
       if (!/[prnbqkPRNBQK]/.test(char)) return false;
+      pieces[char === char.toUpperCase() ? "w" : "b"]++;
       if (char === "K") kings.w++;
       else if (char === "k") kings.b++;
       else if (char === "P" || char === "p") {
@@ -199,7 +201,31 @@ function plausibleFen(fen) {
     }
     if (squares !== 8) return false;
   }
-  return kings.w === 1 && kings.b === 1 && pawns.w <= 8 && pawns.b <= 8;
+  return (
+    kings.w === 1 &&
+    kings.b === 1 &&
+    pawns.w <= 8 &&
+    pawns.b <= 8 &&
+    pieces.w <= 16 &&
+    pieces.b <= 16
+  );
+}
+
+// A legal position never has the side that just moved in check, and kings
+// cannot touch. Stockfish's WASM build aborts on both, so probe with the
+// turn flipped: the side to move there is the side that just moved.
+function playableFen(fen) {
+  if (!plausibleFen(fen)) return false;
+  const parts = fen.split(" ");
+  if (parts.length < 4) return false;
+  const flipped = [parts[0], parts[1] === "w" ? "b" : "w", "-", "-", "0", "1"];
+  try {
+    const probe = new Chess(flipped.join(" "));
+    if (probe.inCheck()) return false;
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 /* Hint API */
@@ -236,7 +262,7 @@ async function buildHint(url, headers = {}) {
 
   const key = `${fen}|${depth}|${multipv}`;
   if (process.env.KIBITZ_DEBUG) console.log(`hint fen=${fen}`);
-  if (!plausibleFen(fen)) return { error: "invalid position" };
+  if (!playableFen(fen)) return { error: "invalid position" };
   if (hintCache.has(key)) return hintCache.get(key);
 
   const client = String(headers["x-kibitz-client"] || "").slice(0, 64);

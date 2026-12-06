@@ -5,7 +5,7 @@
 (() => {
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
-  const BUILD = "0.4.3";
+  const BUILD = "0.4.4";
 
   globalThis.__kibitzOverlay?.destroy();
 
@@ -58,10 +58,32 @@
     return board.closest(".cg-wrap")?.classList.contains("orientation-black") ?? false;
   }
 
+  const GAME_COLOR_KEY = "kibitz.gameColor.";
+
+  function gameIdFromPath() {
+    const match = location.pathname.match(/^\/(?:game\/)?([A-Za-z0-9]{8})(?:[A-Za-z0-9]{4})?(?:\/|$)/);
+    if (!match) return null;
+    const id = match[1];
+    return ["analysis", "training", "practice"].includes(id) ? null : id;
+  }
+
   function myColor(board) {
     if (config.myColor === "white" || config.myColor === "w") return "w";
     if (config.myColor === "black" || config.myColor === "b") return "b";
-    return isFlipped(board) ? "b" : "w";
+    const color = isFlipped(board) ? "b" : "w";
+    // Remember the side you joined this game as. Flipping the board later
+    // must not silently swap who gets coached.
+    const id = gameIdFromPath();
+    if (id) {
+      try {
+        const stored = sessionStorage.getItem(GAME_COLOR_KEY + id);
+        if (stored === "w" || stored === "b") return stored;
+        sessionStorage.setItem(GAME_COLOR_KEY + id, color);
+      } catch {
+        // storage unavailable: fall back to the current orientation
+      }
+    }
+    return color;
   }
 
   // Live games render clocks; analysis boards and finished games do not. In
@@ -799,6 +821,16 @@
     return position.moves.length % 2 === 0 ? "w" : "b";
   }
 
+  // On a live game the running clock is the authoritative side to move.
+  // Last-move squares can be ambiguous during castling or animations.
+  function turnFromClock() {
+    const running = document.querySelector(".rclock.running");
+    if (!running) return null;
+    if (running.classList.contains("rclock-white")) return "w";
+    if (running.classList.contains("rclock-black")) return "b";
+    return null;
+  }
+
   // Lichess mutates the page constantly (clocks, chat, ratings), so only
   // board-related changes are worth reacting to.
   function boardMutation(record) {
@@ -867,7 +899,19 @@
     if (position.transient) retry();
 
     const query = position.fen ? { fen: position.fen } : { moves: position.moves };
-    const turn = turnOf(query);
+    const clockTurn = turnFromClock();
+    if (clockTurn && query.fen) {
+      const parts = query.fen.split(" ");
+      if (parts[1] !== clockTurn) {
+        parts[1] = clockTurn;
+        parts[3] = "-"; // the en passant square belonged to the other turn
+        query.fen = parts.join(" ");
+      }
+    }
+    const turn = clockTurn || turnOf(query);
+    document
+      .querySelector("svg.kibitz-overlay")
+      ?.setAttribute("data-kibitz-turn", `${turn}:${clockTurn ? "clock" : "board"}`);
     const key = JSON.stringify([query, turn, config.multiPv, config.depth, config.showOpponent, config.myColor]);
     if (key === lastKey) {
       // A repaint (page re-render, drag cleanup) can empty our svg without a
