@@ -1,5 +1,5 @@
 (() => {
-  const DEFAULTS = { engine: "lite", multiPv: 3, showOpponent: false, myColor: "auto", depth: 12, maia3Elo: 1500 };
+  const DEFAULTS = { engine: "lite", multiPv: 3, showOpponent: false, myColor: "auto", depth: 12, maia3Elo: 1500, maia3Temp: 0, maia3TopP: 1 };
   const MAIA_RATINGS = [1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900];
   const ENGINE_LABEL = {
     lite: "Stockfish Lite",
@@ -28,6 +28,10 @@
   const engineNoteEl = $("engine-note");
   const maia3EloRow = $("maia3-elo-row");
   const maia3EloSelect = $("maia3-elo");
+  const maia3TempRow = $("maia3-temp-row");
+  const maia3TempSelect = $("maia3-temp");
+  const maia3TopPRow = $("maia3-topp-row");
+  const maia3TopPSelect = $("maia3-topp");
   const depthSelect = $("depth");
   const colorSelect = $("color");
   const opponentInput = $("opponent");
@@ -45,7 +49,7 @@
     if (kind === "lite") return "Fast start, small network. Good for quick hints.";
     if (kind === "full") return "Stronger network. Adds a short load and more memory.";
     if (isMaia3(kind)) {
-      return `Human-like transformer (${String(kind).slice(6).toUpperCase()}) at ${config.maia3Elo || 1500}. Runs on CPU; depth does not apply.`;
+      return `Human-like transformer (${String(kind).slice(6).toUpperCase()}) at ${config.maia3Elo || 1500}. CPU. Temperature 0 is best; above 0 samples, and Top P cuts the unlikely tail.`;
     }
     if (isMaia(kind)) {
       return `Human-like moves at ${String(kind).slice(5)} strength. Uses one node, so depth does not apply.`;
@@ -104,6 +108,13 @@
     }
     maia3EloRow.hidden = !maia3;
     maia3EloSelect.value = String(config.maia3Elo || 1500);
+    const temp = Number(config.maia3Temp) || 0;
+    maia3TempRow.hidden = !maia3;
+    maia3TempSelect.value = String(temp);
+    maia3TopPRow.hidden = !maia3;
+    maia3TopPSelect.value = String(config.maia3TopP || 1);
+    maia3TopPSelect.disabled = temp <= 0;
+    maia3TopPSelect.title = temp <= 0 ? "Top P only applies when temperature is above 0." : "";
     colorSelect.value = config.myColor;
     opponentInput.checked = Boolean(config.showOpponent);
     engineNoteEl.textContent = engineNote(config.engine);
@@ -217,6 +228,16 @@
       const elo = Number(maia3EloSelect.value);
       if (!Number.isFinite(elo)) return;
       config.maia3Elo = elo;
+      render();
+      saveConfig();
+    });
+    maia3TempSelect.addEventListener("change", () => {
+      config.maia3Temp = Number(maia3TempSelect.value);
+      render();
+      saveConfig();
+    });
+    maia3TopPSelect.addEventListener("change", () => {
+      config.maia3TopP = Number(maia3TopPSelect.value);
       render();
       saveConfig();
     });

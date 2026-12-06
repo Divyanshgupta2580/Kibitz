@@ -152,6 +152,19 @@ use the FEN field. Its eval chip is derived from the model's WDL head, not a
 search evaluation, so treat it as a human-outcome estimate rather than a
 Stockfish score.
 
+The toolbar popup also exposes Maia 3 sampling:
+
+- Temperature: 0 is deterministic and picks the most likely human move.
+  Above 0 samples from the policy, so the primary arrow can vary.
+- Top P: nucleus sampling. It keeps the smallest set of moves whose
+  probabilities add up to P, then samples from that set. Lower values cut
+  the unlikely tail; 1.0 keeps every move. It only applies when temperature
+  is above 0.
+
+Changing either setting takes effect on the next hint without restarting the
+engine. When temperature is above 0, the sampled move becomes the primary
+arrow, and the remaining arrows are the top policy alternatives.
+
 They are also available as an API, persisted in the tab's localStorage:
 
 ```js

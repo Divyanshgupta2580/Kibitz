@@ -6,11 +6,11 @@
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
   const CONFIG_STORAGE_KEY = "kibitz.config";
-  const BUILD = "0.8.0";
+  const BUILD = "0.8.1";
 
   globalThis.__kibitzOverlay?.destroy();
 
-  const defaults = { multiPv: 3, showOpponent: false, myColor: "auto", depth: 12, uiPos: null, engine: "lite", maia3Elo: 1500 };
+  const defaults = { multiPv: 3, showOpponent: false, myColor: "auto", depth: 12, uiPos: null, engine: "lite", maia3Elo: 1500, maia3Temp: 0, maia3TopP: 1 };
   let config = { ...defaults };
   let storageListener = null;
   try {
@@ -1003,7 +1003,7 @@
     return `${pieces}#${last}`;
   }
 
-  function requestHint(position, depth, multipv, engine, elo) {
+  function requestHint(position, depth, multipv, engine, elo, temperature, topP) {
     const params = new URLSearchParams();
     if (position.fen) params.set("fen", position.fen);
     else params.set("moves", position.moves.join(","));
@@ -1011,6 +1011,8 @@
     params.set("multipv", String(multipv));
     params.set("engine", engine);
     params.set("elo", String(elo));
+    params.set("temperature", String(temperature));
+    params.set("topP", String(topP));
     return fetch(`${API}?${params}`, {
       headers: {
         "x-kibitz-client": CLIENT,
@@ -1068,6 +1070,8 @@
     const turn = clockTurn || turnOf(query);
     const engine = typeof config.engine === "string" && config.engine ? config.engine : "lite";
     const elo = Number(config.maia3Elo) || 1500;
+    const temperature = Number(config.maia3Temp) || 0;
+    const topP = Number(config.maia3TopP) || 1;
     document
       .querySelector("svg.kibitz-overlay")
       ?.setAttribute("data-kibitz-turn", `${turn}:${clockTurn ? "clock" : "board"}`);
@@ -1080,6 +1084,8 @@
       config.myColor,
       engine,
       elo,
+      temperature,
+      topP,
     ]);
     if (key === lastKey) {
       // A repaint (page re-render, drag cleanup) can empty our svg without a
@@ -1099,7 +1105,7 @@
     const quickDepth = Math.max(6, Math.min(QUICK_DEPTH, config.depth - 2));
     status("requesting");
     try {
-      const quick = await requestHint(query, quickDepth, config.multiPv, engine, elo);
+      const quick = await requestHint(query, quickDepth, config.multiPv, engine, elo, temperature, topP);
       if (id !== seq) return;
       if (quick.cancelled) {
         lastKey = "";
@@ -1139,7 +1145,7 @@
 
     if (quickDepth < config.depth) {
       try {
-        const full = await requestHint(query, config.depth, config.multiPv, engine, elo);
+        const full = await requestHint(query, config.depth, config.multiPv, engine, elo, temperature, topP);
         if (id !== seq) return;
         if (full.cancelled) return status("deep-cancelled");
         lastDrawn = full;

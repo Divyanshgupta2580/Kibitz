@@ -272,8 +272,6 @@ function onEngineLine(rawLine) {
   if (line === "uciok") {
     if (isMaia3(engineKind)) {
       sendEngine("setoption name MultiPV value 3");
-      sendEngine("setoption name Temperature value 0");
-      sendEngine("setoption name TopP value 1");
     } else if (isMaia(engineKind)) {
       sendEngine("setoption name MultiPV value 3");
     } else {
@@ -372,8 +370,8 @@ function drainEngine() {
   sendEngine(`setoption name MultiPV value ${search.multipv}`);
   if (isMaia3(engineKind)) {
     sendEngine(`setoption name Elo value ${search.elo ?? 1500}`);
-    sendEngine("setoption name Temperature value 0");
-    sendEngine("setoption name TopP value 1");
+    sendEngine(`setoption name Temperature value ${search.temperature ?? 0}`);
+    sendEngine(`setoption name TopP value ${search.topP ?? 1}`);
   }
   sendEngine(`position fen ${search.fen}`);
   if (isMaia3(engineKind)) {
@@ -405,9 +403,9 @@ function drainEngine() {
   }, SEARCH_TIMEOUT_MS + 5000);
 }
 
-function search(fen, depth, multipv = 1, client = "", seq = 0, elo = 1500) {
+function search(fen, depth, multipv = 1, client = "", seq = 0, elo = 1500, temperature = 0, topP = 1) {
   return new Promise((resolve) => {
-    engineQueue.push({ fen, depth, multipv, client, seq, elo, lines: {}, resolve });
+    engineQueue.push({ fen, depth, multipv, client, seq, elo, temperature, topP, lines: {}, resolve });
     drainEngine();
   });
 }
@@ -512,31 +510,56 @@ async function buildHint(url, headers = {}) {
     switchEngine(engineParam);
   }
   const elo = Math.min(5000, Math.max(0, Number(url.searchParams.get("elo")) || 1500));
+  const temperature = Math.min(2, Math.max(0, Number(url.searchParams.get("temperature")) || 0));
+  const topP = Math.min(1, Math.max(0.05, Number(url.searchParams.get("topP")) || 1));
 
-  if (process.env.KIBITZ_DEBUG) console.log(`hint fen=${fen} engine=${engineKind} elo=${elo}`);
+  if (process.env.KIBITZ_DEBUG) {
+    console.log(
+      `hint fen=${fen} engine=${engineKind} elo=${elo} temp=${temperature} topP=${topP}`
+    );
+  }
   if (!playableFen(fen)) return { error: "invalid position" };
-  const key = `${fen}|${depth}|${multipv}|${engineKind}|${isMaia3(engineKind) ? elo : ""}`;
+  const maia3Key = isMaia3(engineKind) ? `${elo}|${temperature}|${topP}` : "";
+  const key = `${fen}|${depth}|${multipv}|${engineKind}|${maia3Key}`;
   if (hintCache.has(key)) return hintCache.get(key);
 
   const client = String(headers["x-kibitz-client"] || "").slice(0, 64);
   const seq = Number(headers["x-kibitz-seq"]) || 0;
   supersede(client, seq);
 
-  const result = await search(fen, depth, multipv, client, seq, elo);
+  const result = await search(fen, depth, multipv, client, seq, elo, temperature, topP);
   if (!result) return { cancelled: true };
   const turn = new Chess(fen).turn();
 
   const lines = (result?.lines ?? [])
     .map((slot) => describeLine(fen, slot, turn))
     .filter(Boolean);
-  if (lines.length && result.uci) lines[0].uci = result.uci;
+  if (isMaia3(engineKind) && result.uci) {
+    // Maia 3 samples a move separately from the MultiPV policy list. Put the
+    // sampled move first so the primary arrow matches the chip and eval. If it
+    // fell outside the top lines, add it without a WDL score.
+    const sampledIndex = lines.findIndex((line) => line.uci === result.uci);
+    if (sampledIndex > 0) {
+      const [sampled] = lines.splice(sampledIndex, 1);
+      lines.unshift(sampled);
+    } else if (sampledIndex === -1) {
+      const sampled = describeLine(fen, { rank: 1, pv: [result.uci] }, turn);
+      if (sampled) lines.unshift(sampled);
+    }
+    lines.forEach((line, index) => {
+      line.rank = index + 1;
+    });
+    if (lines.length > multipv) lines.length = multipv;
+  } else if (lines.length && result.uci) {
+    lines[0].uci = result.uci;
+  }
 
   const payload = {
     fen,
     turn,
     depth,
     engine: engineKind,
-    ...(isMaia3(engineKind) ? { elo } : {}),
+    ...(isMaia3(engineKind) ? { elo, temperature, topP } : {}),
     best: lines[0] ?? null,
     lines,
     eval: lines[0] ? { cp: lines[0].cp, mate: lines[0].mate, whitePovCp: lines[0].whitePovCp, whitePovMate: lines[0].whitePovMate, text: lines[0].text } : null,
