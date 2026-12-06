@@ -4,7 +4,7 @@
 (() => {
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
-  const BUILD = "0.4.0";
+  const BUILD = "0.4.1";
 
   globalThis.__kibitzOverlay?.destroy();
 
@@ -60,6 +60,17 @@
     if (config.myColor === "white" || config.myColor === "w") return "w";
     if (config.myColor === "black" || config.myColor === "b") return "b";
     return isFlipped(board) ? "b" : "w";
+  }
+
+  // Live games render clocks; analysis boards and finished games do not. In
+  // review the useful hint is for whoever is to move, not for "my" color.
+  function reviewingPosition() {
+    return !document.querySelector(".rclock");
+  }
+
+  function coachable(board, turn) {
+    if (reviewingPosition()) return true;
+    return turn === myColor(board) || Boolean(config.showOpponent);
   }
 
   function ensureSvg(container) {
@@ -306,15 +317,17 @@
     const lastSquares = [...board.querySelectorAll("square.last-move")].map(squareOf).filter(Boolean);
     let turn = "w";
     let enPassant = "-";
-    if (lastSquares.length === 2) {
-      const [a, b] = lastSquares;
-      const occupant = (square) => grid[square.rank][square.file];
-      const destination = occupant(a) ? a : occupant(b) ? b : null;
-      const origin = destination === a ? b : a;
-      const mover = destination ? occupant(destination) : null;
-      if (mover) {
-        turn = mover === mover.toUpperCase() ? "b" : "w";
-        if (mover.toLowerCase() === "p" && Math.abs(destination.rank - origin.rank) === 2) {
+    const occupied = lastSquares.filter((square) => grid[square.rank][square.file]);
+    // Castling marks four squares. The king's destination square is still
+    // occupied, so prefer the king and derive the side to move from it.
+    const destination =
+      occupied.find((square) => grid[square.rank][square.file].toLowerCase() === "k") || occupied[0] || null;
+    const mover = destination ? grid[destination.rank][destination.file] : null;
+    if (mover) {
+      turn = mover === mover.toUpperCase() ? "b" : "w";
+      if (mover.toLowerCase() === "p" && lastSquares.length === 2) {
+        const origin = lastSquares.find((square) => square !== destination);
+        if (origin && Math.abs(destination.rank - origin.rank) === 2) {
           enPassant = "abcdefgh"[origin.file] + (origin.rank + (destination.rank > origin.rank ? 1 : -1) + 1);
         }
       }
@@ -386,9 +399,10 @@
       return true;
     }
 
-    // Only coach the side the player controls, unless opponent hints are on.
+    // Only coach the side the player controls, unless this is analysis or
+    // opponent hints are on.
     const turn = data.turn;
-    if (turn && turn !== myColor(board) && !config.showOpponent) return true;
+    if (turn && !coachable(board, turn)) return true;
 
     const black = isFlipped(board);
     const lines = (data.lines && data.lines.length ? data.lines : data.best ? [data.best] : []).filter(
@@ -713,7 +727,7 @@
     myTurn: (turn) => {
       const board = findBoard();
       if (!board) return true;
-      return turn === myColor(board) || config.showOpponent;
+      return coachable(board, turn);
     },
     destroy: () => {
       observer?.disconnect();

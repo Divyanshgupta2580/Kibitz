@@ -58,14 +58,11 @@ the position is remembered. Clicking without dragging opens the panel.
 The panel also shows win odds for the current analysis (lichess's
 winning-chances curve) plus the eval score, next to the usual settings.
 
-### Development harness
+### Analysis vs live games
 
-`dev/harness.html` is a small local page that mimics a lichess board, for
-testing the overlay without a real game:
-
-```
-http://localhost:4173/dev/harness.html
-```
+On a live game the overlay coaches your side only (and the opponent's too if
+you turn that on). On analysis boards and finished-game review it coaches
+whoever is to move, since there is no "your turn" there.
 
 ### How it fits together
 
