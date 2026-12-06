@@ -1,0 +1,951 @@
+// Passive coach overlay for the lichess board.
+// It reads the shown position and draws the hints that are pushed in;
+// the Stockfish search happens outside the page (the local Kibitz server).
+(() => {
+  const NS = "http://www.w3.org/2000/svg";
+  const CONFIG_KEY = "kibitz.overlay.config";
+  const CONFIG_STORAGE_KEY = "kibitz.config";
+  const BUILD = "0.8.0";
+
+  globalThis.__kibitzOverlay?.destroy();
+
+  const defaults = { multiPv: 3, showOpponent: false, myColor: "auto", depth: 12, uiPos: null, engine: "lite", maia3Elo: 1500 };
+  let config = { ...defaults };
+  let storageListener = null;
+  try {
+    config = { ...config, ...JSON.parse(localStorage.getItem(CONFIG_KEY) || "{}") };
+  } catch {
+    // a broken stored config falls back to the defaults
+  }
+
+  function sharedStorage() {
+    try {
+      return globalThis.chrome?.storage?.local ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  let observer = null;
+  let boardEl = null;
+  let boardRevision = 0;
+  let lastBoardMutation = 0;
+  let lastRoute = location.pathname;
+  let upkeepTimer = null;
+  const boardFenCache = { revision: -1, fen: null, transient: false };
+
+  function findBoard() {
+    if (boardEl?.isConnected) return boardEl;
+    const boards = [...document.querySelectorAll("wc-chess-board, chess-board")];
+    if (!boards.length) {
+      boardEl = null;
+      return null;
+    }
+    boards.sort((a, b) => {
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      return rb.width * rb.height - ra.width * ra.height;
+    });
+    boardEl = boards[0];
+    return boardEl;
+  }
+
+  // Chess.com mutates the page constantly (clocks, chat, ratings), so only
+  // board and move-list changes are worth reacting to.
+  function boardMutation(record) {
+    const target = record.target;
+    const element = target.nodeType === 1 ? target : target.parentElement;
+    if (element?.closest?.(".kibitz-overlay, .kibitz-toggle, .kibitz-panel")) return false;
+    if (element?.closest?.("wc-chess-board, chess-board, .play-controller-moveList, .move-list")) return true;
+    if (element === document.body) return true;
+    for (const node of record.addedNodes || []) {
+      if (
+        node.nodeType === 1 &&
+        (node.matches?.("wc-chess-board, chess-board, .piece, .highlight, .move-list") ||
+          node.querySelector?.("wc-chess-board, .piece, .move-list"))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isFlipped(board) {
+    if (board.classList.contains("flipped")) return true;
+    const firstRank = board.querySelector(".coordinates text");
+    return firstRank?.textContent.trim() === "1";
+  }
+
+  const GAME_COLOR_KEY = "kibitz.ccColor.";
+
+  function gameIdFromPath() {
+    const match = location.pathname.match(/^\/game\/([A-Za-z0-9-]+)/);
+    return match ? match[1] : null;
+  }
+
+  function myColor(board) {
+    if (config.myColor === "white" || config.myColor === "w") return "w";
+    if (config.myColor === "black" || config.myColor === "b") return "b";
+    const color = isFlipped(board) ? "b" : "w";
+    // Remember the side for a real game URL. Bot games reuse /play/computer,
+    // so there orientation is read fresh for each game.
+    const id = gameIdFromPath();
+    if (id) {
+      try {
+        const stored = sessionStorage.getItem(GAME_COLOR_KEY + id);
+        if (stored === "w" || stored === "b") return stored;
+        sessionStorage.setItem(GAME_COLOR_KEY + id, color);
+      } catch {
+        // storage unavailable: fall back to the current orientation
+      }
+    }
+    return color;
+  }
+
+  // Chess.com review and analysis boards have no live turn. Coach whoever is
+  // to move there; in a live game coach only the player's side.
+  function reviewingPosition() {
+    const path = location.pathname;
+    return path.startsWith("/analysis") || path.startsWith("/games/") || path.startsWith("/library");
+  }
+
+  function coachable(board, turn) {
+    if (reviewingPosition()) return true;
+    return turn === myColor(board) || Boolean(config.showOpponent);
+  }
+
+  function ensureSvg(container) {
+    let svg = container.querySelector(":scope > svg.kibitz-overlay");
+    if (svg) return svg;
+    if (getComputedStyle(container).position === "static") {
+      container.style.position = "relative";
+    }
+    svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("class", "kibitz-overlay");
+    svg.setAttribute("viewBox", "0 0 8 8");
+    svg.setAttribute("aria-hidden", "true");
+    svg.style.cssText =
+      "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:10;overflow:visible";
+    container.appendChild(svg);
+    return svg;
+  }
+
+  function squareIndex(square, black) {
+    const file = square.charCodeAt(0) - 97;
+    const rank = Number(square[1]) - 1;
+    return black ? { x: 7 - file, y: rank } : { x: file, y: 7 - rank };
+  }
+
+  // Rank 1 is the strongest line, so it gets the boldest arrow.
+  const LINE_STYLES = [
+    { color: "#94c74e", width: 0.16, opacity: 0.9 },
+    { color: "#7bb03f", width: 0.125, opacity: 0.72 },
+    { color: "#649433", width: 0.1, opacity: 0.58 },
+    { color: "#527a29", width: 0.085, opacity: 0.48 },
+    { color: "#446620", width: 0.07, opacity: 0.4 },
+  ];
+
+  function drawArrow(svg, uci, black, rank) {
+    const style = LINE_STYLES[rank - 1] || LINE_STYLES[LINE_STYLES.length - 1];
+    const from = squareIndex(uci.slice(0, 2), black);
+    const to = squareIndex(uci.slice(2, 4), black);
+    const fx = from.x + 0.5;
+    const fy = from.y + 0.5;
+    const tx = to.x + 0.5;
+    const ty = to.y + 0.5;
+    const dx = tx - fx;
+    const dy = ty - fy;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    const head = Math.min(0.5, len * 0.45);
+    const shaftEnd = Math.max(0, len - head);
+    const ex = fx + ux * shaftEnd;
+    const ey = fy + uy * shaftEnd;
+    const half = head * 0.55;
+    const px = -uy;
+    const py = ux;
+
+    const shaft = document.createElementNS(NS, "path");
+    shaft.setAttribute("d", `M ${fx} ${fy} L ${ex} ${ey}`);
+    shaft.setAttribute("stroke", style.color);
+    shaft.setAttribute("stroke-width", String(style.width));
+    shaft.setAttribute("stroke-linecap", "round");
+    shaft.setAttribute("fill", "none");
+    shaft.setAttribute("opacity", String(style.opacity));
+
+    const tip = document.createElementNS(NS, "path");
+    tip.setAttribute(
+      "d",
+      `M ${tx} ${ty} L ${ex + px * half} ${ey + py * half} L ${ex - px * half} ${ey - py * half} Z`
+    );
+    tip.setAttribute("fill", style.color);
+    tip.setAttribute("opacity", String(style.opacity));
+
+    svg.append(shaft, tip);
+
+    // Rank badge past the arrowhead, so "which one is best" has an answer.
+    const bx = Math.min(7.72, Math.max(0.28, tx + ux * 0.42));
+    const by = Math.min(7.72, Math.max(0.28, ty + uy * 0.42));
+    const radius = 0.19 - rank * 0.012;
+
+    const disc = document.createElementNS(NS, "circle");
+    disc.setAttribute("cx", String(bx));
+    disc.setAttribute("cy", String(by));
+    disc.setAttribute("r", String(radius));
+    disc.setAttribute("fill", style.color);
+    disc.setAttribute("stroke", "#14110c");
+    disc.setAttribute("stroke-width", "0.02");
+    disc.setAttribute("opacity", "0.95");
+
+    const num = document.createElementNS(NS, "text");
+    num.setAttribute("x", String(bx));
+    num.setAttribute("y", String(by));
+    num.setAttribute("text-anchor", "middle");
+    num.setAttribute("dominant-baseline", "central");
+    num.setAttribute("font-family", "Instrument Sans, system-ui, sans-serif");
+    num.setAttribute("font-size", String(radius * 1.15));
+    num.setAttribute("font-weight", "700");
+    num.setAttribute("fill", "#14110c");
+    num.textContent = String(rank);
+
+    svg.append(disc, num);
+  }
+
+  function drawChip(svg, parts, tone, rank, color) {
+    const number = String(rank ?? 1);
+    const san = parts?.san ?? "";
+    const value = parts?.text ?? "";
+    const full = `${number} ${san} ${value}`.trim();
+    if (!full) return;
+    const y = 0.12 + (rank - 1) * 0.36;
+    const width = 0.26 + full.length * 0.092;
+
+    const group = document.createElementNS(NS, "g");
+    const rect = document.createElementNS(NS, "rect");
+    rect.setAttribute("x", "0.12");
+    rect.setAttribute("y", String(y));
+    rect.setAttribute("width", String(width));
+    rect.setAttribute("height", "0.32");
+    rect.setAttribute("rx", "0.06");
+    rect.setAttribute("fill", "#14110c");
+    rect.setAttribute("opacity", "0.88");
+    rect.setAttribute("stroke", tone === "error" ? "#c96a5b" : "#463d2e");
+    rect.setAttribute("stroke-width", "0.015");
+
+    const label = document.createElementNS(NS, "text");
+    label.setAttribute("x", "0.24");
+    label.setAttribute("y", String(y + 0.215));
+    label.setAttribute("font-family", "Instrument Sans, system-ui, sans-serif");
+    label.setAttribute("font-size", "0.16");
+
+    const numSpan = document.createElementNS(NS, "tspan");
+    numSpan.setAttribute("fill", tone === "error" ? "#c96a5b" : color || "#d9a84e");
+    numSpan.setAttribute("font-weight", "700");
+    numSpan.textContent = number;
+
+    const sanSpan = document.createElementNS(NS, "tspan");
+    sanSpan.setAttribute("fill", "#f1e8d5");
+    sanSpan.setAttribute("font-weight", "600");
+    sanSpan.textContent = san ? ` ${san}` : "";
+
+    const evalSpan = document.createElementNS(NS, "tspan");
+    evalSpan.setAttribute("fill", "#a89c86");
+    evalSpan.textContent = value ? ` ${value}` : "";
+
+    label.append(numSpan, sanSpan, evalSpan);
+    group.append(rect, label);
+    svg.append(group);
+  }
+
+  function clearSvg() {
+    const board = findBoard();
+    if (!board) return;
+    const svg = ensureSvg(board.parentElement);
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+  }
+
+  function readFenInput() {
+    return null;
+  }
+
+  function readMoves() {
+    const nodes = [
+      ...document.querySelectorAll(".play-controller-moveList .node.main-line-ply, .move-list .node.main-line-ply"),
+    ];
+    if (!nodes.length) return [];
+    const selected = document.querySelector(
+      ".play-controller-moveList .node .selected, .move-list .node .selected"
+    );
+    const selectedNode = selected?.closest?.(".node");
+    const upto =
+      selectedNode && nodes.includes(selectedNode) ? nodes.indexOf(selectedNode) + 1 : nodes.length;
+    return nodes
+      .slice(0, upto)
+      .map((node) => (node.textContent || "").trim().replace(/[!?]+$/, ""))
+      .filter(Boolean);
+  }
+
+  const TYPE_LETTER = { pawn: "p", knight: "n", bishop: "b", rook: "r", queen: "q", king: "k" };
+
+  // Last board layout accepted from the DOM, so drags and animations do not
+  // get analyzed as if they were positions.
+  const stablePosition = { board: null, lastMove: null, fen: null };
+  let transientRead = false;
+
+  function resetPositionState(board) {
+    stablePosition.board = board;
+    stablePosition.lastMove = null;
+    stablePosition.fen = null;
+    boardFenCache.revision = -1;
+    boardFenCache.fen = null;
+    lastRoute = location.pathname;
+  }
+
+  function plausibleLayout(grid) {
+    let whiteKings = 0;
+    let blackKings = 0;
+    for (let rank = 0; rank < 8; rank++) {
+      for (let file = 0; file < 8; file++) {
+        const piece = grid[rank][file];
+        if (!piece) continue;
+        if (piece === "K") whiteKings++;
+        else if (piece === "k") blackKings++;
+        else if ((piece === "P" || piece === "p") && (rank === 0 || rank === 7)) return false;
+      }
+    }
+    return whiteKings === 1 && blackKings === 1;
+  }
+
+  // Game pages hide their move list behind obfuscated tags, so rebuild the
+  // position from the board itself: pieces for the layout, last-move squares
+  // for the side to move and en passant, home squares for castling.
+  function readBoardFen(board) {
+    const pieces = [...board.querySelectorAll(".piece")];
+    if (!pieces.length) return null;
+
+    // Chess.com marks the dragged piece. Never read while it is in the air.
+    if (board.querySelector(".piece.dragging")) {
+      transientRead = true;
+      return stablePosition.fen ?? null;
+    }
+
+    // Moves animate the pieces. Wait for the board to be quiet before reading.
+    if (lastBoardMutation && Date.now() - lastBoardMutation < 260) {
+      transientRead = true;
+      return stablePosition.fen ?? null;
+    }
+
+    const grid = Array.from({ length: 8 }, () => Array(8).fill(null));
+    for (const el of pieces) {
+      const cls = el.getAttribute("class") || "";
+      const token = cls.split(/\s+/).find((part) => /^[wb][pnbrqk]$/.test(part));
+      const square = /square-(\d)(\d)/.exec(cls);
+      if (!token || !square) continue;
+      const file = Number(square[1]) - 1;
+      const rank = Number(square[2]) - 1;
+      if (file < 0 || file > 7 || rank < 0 || rank > 7) continue;
+      grid[rank][file] = token[0] === "w" ? token[1].toUpperCase() : token[1];
+    }
+
+    let placement = "";
+    for (let rank = 7; rank >= 0; rank--) {
+      let empty = 0;
+      for (let file = 0; file < 8; file++) {
+        const piece = grid[rank][file];
+        if (piece) {
+          if (empty) {
+            placement += empty;
+            empty = 0;
+          }
+          placement += piece;
+        } else {
+          empty++;
+        }
+      }
+      if (empty) placement += empty;
+      if (rank) placement += "/";
+    }
+
+    const moves = readMoves();
+    let turn = moves.length ? (moves.length % 2 === 0 ? "w" : "b") : "w";
+    const lastSquares = [...board.querySelectorAll(".highlight")]
+      .map((el) => {
+        const match = /square-(\d)(\d)/.exec(el.getAttribute("class") || "");
+        if (!match) return null;
+        return { file: Number(match[1]) - 1, rank: Number(match[2]) - 1 };
+      })
+      .filter(Boolean)
+      .filter((square) => square.file >= 0 && square.file < 8 && square.rank >= 0 && square.rank < 8);
+
+    // If the move list is not readable, fall back to the last-move highlight
+    // to work out the side to move.
+    if (!moves.length && lastSquares.length) {
+      const occupied = lastSquares.filter((square) => grid[square.rank][square.file]);
+      const destination =
+        occupied.find((square) => grid[square.rank][square.file].toLowerCase() === "k") ||
+        occupied[0] ||
+        null;
+      const mover = destination ? grid[destination.rank][destination.file] : null;
+      if (mover) turn = mover === mover.toUpperCase() ? "b" : "w";
+    }
+
+    let enPassant = "-";
+    if (lastSquares.length === 2) {
+      const occupied = lastSquares.filter((square) => grid[square.rank][square.file]);
+      const destination =
+        occupied.find((square) => grid[square.rank][square.file].toLowerCase() === "p") ||
+        occupied[0] ||
+        null;
+      const mover = destination ? grid[destination.rank][destination.file] : null;
+      if (mover && mover.toLowerCase() === "p") {
+        const origin = lastSquares.find((square) => square !== destination);
+        if (origin && Math.abs(destination.rank - origin.rank) === 2) {
+          enPassant = "abcdefgh"[origin.file] + (origin.rank + (destination.rank > origin.rank ? 1 : -1) + 1);
+        }
+      }
+    }
+
+    let castling = "";
+    if (grid[0][4] === "K") {
+      if (grid[0][7] === "R") castling += "K";
+      if (grid[0][0] === "R") castling += "Q";
+    }
+    if (grid[7][4] === "k") {
+      if (grid[7][7] === "r") castling += "k";
+      if (grid[7][0] === "r") castling += "q";
+    }
+
+    const fen = `${placement} ${turn} ${castling || "-"} ${enPassant} 0 1`;
+    // Keyed on the completed moves and highlighted squares, not the piece
+    // layout, so a drag cannot be mistaken for a new move.
+    const lastMoveKey = `${moves.length}|${lastSquares
+      .map((square) => `${square.file},${square.rank}`)
+      .sort()
+      .join("|")}`;
+
+    if (stablePosition.fen && lastMoveKey === stablePosition.lastMove) {
+      transientRead = fen !== stablePosition.fen;
+      return stablePosition.fen;
+    }
+    if (!plausibleLayout(grid)) {
+      transientRead = true;
+      return stablePosition.fen ?? null;
+    }
+
+    transientRead = false;
+    stablePosition.lastMove = lastMoveKey;
+    stablePosition.fen = fen;
+    return fen;
+  }
+
+  function position() {
+    const board = findBoard();
+    const route = location.pathname;
+    if (route !== lastRoute || (board && stablePosition.board !== board)) {
+      // New game, new analysis route, or a rebuilt board: never carry the
+      // previous position over.
+      resetPositionState(board);
+    }
+    const fen = readFenInput();
+    if (fen) return { fen };
+    if (board) {
+      if (boardFenCache.revision !== boardRevision) {
+        const fresh = readBoardFen(board);
+        boardFenCache.fen = fresh;
+        boardFenCache.transient = transientRead;
+        // Never cache a miss or a mid-drag/mid-animation fallback: nothing
+        // will invalidate it afterwards, so it would hide the real position
+        // until the next move or a reload.
+        boardFenCache.revision = fresh && !transientRead ? boardRevision : -1;
+      }
+      if (boardFenCache.fen) {
+        return boardFenCache.transient ? { fen: boardFenCache.fen, transient: true } : { fen: boardFenCache.fen };
+      }
+    }
+    const moves = readMoves();
+    if (moves.length) return { moves };
+    return null;
+  }
+
+  function draw(data) {
+    const board = findBoard();
+    if (!board) return false;
+    const svg = ensureSvg(board.parentElement);
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    if (!data) return true;
+    updateOdds(data);
+
+    if (data.error) {
+      drawChip(svg, { san: data.message || "coach offline" }, "error", 1, "#c96a5b");
+      return true;
+    }
+
+    // Only coach the side the player controls, unless this is analysis or
+    // opponent hints are on.
+    const turn = data.turn;
+    if (turn && !coachable(board, turn)) return true;
+
+    const black = isFlipped(board);
+    const lines = (data.lines && data.lines.length ? data.lines : data.best ? [data.best] : []).filter(
+      (line) => line?.uci
+    );
+    const shown = lines.slice(0, 5);
+    for (const line of shown) {
+      drawArrow(svg, line.uci, black, line.rank || 1);
+    }
+    shown.forEach((line, index) => {
+      const rank = line.rank || index + 1;
+      const style = LINE_STYLES[rank - 1] || LINE_STYLES[LINE_STYLES.length - 1];
+      drawChip(svg, line, "ok", rank, style.color);
+    });
+    return true;
+  }
+
+  function configure(next) {
+    config = { ...config, ...next };
+    try {
+      localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+    } catch {
+      // private mode or storage denied: keep the in-memory config
+    }
+    const shared = sharedStorage();
+    if (shared) {
+      try {
+        shared.set({ [CONFIG_STORAGE_KEY]: config });
+      } catch {
+        // storage unavailable
+      }
+    }
+    syncPanel();
+    return config;
+  }
+
+  const STYLE_ID = "kibitz-overlay-style";
+
+  function ensureStyle() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = STYLE_ID;
+    style.textContent = `
+      .kibitz-toggle { position:absolute; top:8px; right:8px; z-index:12; width:26px; height:26px; border-radius:50%;
+        border:1px solid #463d2e; background:rgba(20,17,12,.85); color:#d9a84e; font:700 12px/1 system-ui;
+        cursor:grab; display:grid; place-items:center; padding:0; opacity:.6; transition:opacity .15s; touch-action:none; }
+      .kibitz-toggle:hover, .kibitz-toggle:focus-visible { opacity:1; outline:2px solid #d9a84e; outline-offset:1px; }
+      .kibitz-toggle.dragging { cursor:grabbing; opacity:1; }
+      .kibitz-panel { position:absolute; top:40px; right:8px; z-index:12; width:208px; padding:12px; border-radius:10px;
+        border:1px solid #463d2e; background:rgba(20,17,12,.96); display:flex; flex-direction:column; gap:10px;
+        box-shadow:0 6px 20px rgba(0,0,0,.35); }
+      .kibitz-panel[hidden] { display:none; }
+      .kibitz-row { display:flex; align-items:center; justify-content:space-between; gap:10px;
+        font:500 12px/1.3 "Instrument Sans", system-ui, sans-serif; color:#f1e8d5; }
+      .kibitz-row[hidden] { display:none; }
+      .kibitz-seg { display:flex; gap:2px; }
+      .kibitz-seg button { width:22px; height:22px; border-radius:4px; border:1px solid #463d2e; background:transparent;
+        color:#a89c86; font:600 11px/1 system-ui; cursor:pointer; padding:0; }
+      .kibitz-seg button.on { background:#d9a84e; border-color:#d9a84e; color:#14110c; }
+      .kibitz-panel select { background:#14110c; color:#f1e8d5; border:1px solid #463d2e; border-radius:4px;
+        font:500 11px system-ui; padding:2px 4px; }
+      .kibitz-panel input { accent-color:#d9a84e; margin:0; }
+      .kibitz-odds { display:flex; flex-direction:column; gap:6px; padding:8px; border-radius:8px;
+        background:rgba(217,168,78,.08); border:1px solid #463d2e; }
+      .kibitz-odds[hidden] { display:none; }
+      .kibitz-odds-head { display:flex; justify-content:space-between; align-items:baseline;
+        font:600 10px/1 system-ui, sans-serif; color:#a89c86; text-transform:uppercase; letter-spacing:.07em; }
+      .kibitz-odds-score { color:#d9a84e; font-size:12px; letter-spacing:0; }
+      .kibitz-odds-bar { position:relative; height:8px; border-radius:4px; background:#2a2318; overflow:hidden; }
+      .kibitz-odds-bar span { position:absolute; top:0; bottom:0; left:0; width:50%; background:#f1e8d5;
+        transition:width .25s ease; }
+      .kibitz-odds-legend { display:flex; justify-content:space-between; font:500 11px/1 system-ui, sans-serif; color:#a89c86; }
+      .kibitz-odds-legend b { color:#f1e8d5; font-weight:600; }
+      .kibitz-build { font:500 10px/1.2 system-ui, sans-serif; color:#a89c86; text-align:right; letter-spacing:.02em; }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function positionPanel(container, button, panel) {
+    const cw = container.getBoundingClientRect();
+    const bw = button.getBoundingClientRect();
+    const panelWidth = panel.offsetWidth || 208;
+    const panelHeight = panel.offsetHeight || 260;
+    let left = bw.left - cw.left;
+    let top = bw.top - cw.top + bw.height + 6;
+    left = Math.min(Math.max(8, left), Math.max(8, cw.width - panelWidth - 8));
+    if (top + panelHeight > cw.height - 8) {
+      top = Math.max(8, bw.top - cw.top - panelHeight - 6);
+    }
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.top = `${Math.round(top)}px`;
+    panel.style.right = "auto";
+  }
+
+  function applyUiPosition(container) {
+    const button = container.querySelector(":scope > .kibitz-toggle");
+    const panel = container.querySelector(":scope > .kibitz-panel");
+    if (!button || !panel) return;
+    if (config.uiPos) {
+      const size = button.offsetWidth || 26;
+      const cw = container.getBoundingClientRect();
+      button.style.left = `${Math.round(config.uiPos.fx * Math.max(0, cw.width - size))}px`;
+      button.style.top = `${Math.round(config.uiPos.fy * Math.max(0, cw.height - size))}px`;
+      button.style.right = "auto";
+    }
+    positionPanel(container, button, panel);
+  }
+
+  // The settings button can be dragged anywhere on the board; the panel
+  // follows it and the spot is remembered per browser.
+  function attachDrag(container, button, panel, onDragEnd, onDragStart) {
+    let drag = null;
+    button.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      onDragStart?.();
+      const rect = container.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      drag = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        offsetX: event.clientX - box.left,
+        offsetY: event.clientY - box.top,
+        moved: false,
+        rect,
+      };
+      try {
+        button.setPointerCapture?.(event.pointerId);
+      } catch {
+        // synthetic or already-released pointers cannot be captured
+      }
+      event.preventDefault();
+    });
+    button.addEventListener("pointermove", (event) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return;
+      drag.moved = true;
+      button.classList.add("dragging");
+      const size = button.offsetWidth || 26;
+      const left = Math.min(Math.max(0, event.clientX - drag.offsetX - drag.rect.left), Math.max(0, drag.rect.width - size));
+      const top = Math.min(Math.max(0, event.clientY - drag.offsetY - drag.rect.top), Math.max(0, drag.rect.height - size));
+      button.style.left = `${left}px`;
+      button.style.top = `${top}px`;
+      button.style.right = "auto";
+      positionPanel(container, button, panel);
+    });
+    const endDrag = (event) => {
+      if (!drag) return;
+      if (event?.pointerId !== undefined && event.pointerId !== drag.id) return;
+      const moved = drag.moved;
+      const pointerId = drag.id;
+      drag = null;
+      button.classList.remove("dragging");
+      try {
+        button.releasePointerCapture?.(pointerId);
+      } catch {
+        // capture may already be gone
+      }
+      if (!moved) return;
+      onDragEnd?.();
+      const rect = container.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      const maxLeft = Math.max(1, rect.width - box.width);
+      const maxTop = Math.max(1, rect.height - box.height);
+      configure({
+        uiPos: {
+          fx: Math.min(1, Math.max(0, (box.left - rect.left) / maxLeft)),
+          fy: Math.min(1, Math.max(0, (box.top - rect.top) / maxTop)),
+        },
+      });
+    };
+    button.addEventListener("pointerup", endDrag);
+    button.addEventListener("pointercancel", endDrag);
+    button.addEventListener("lostpointercapture", endDrag);
+  }
+
+  // Lichess's winning-chances curve, so "odds" match what lichess shows.
+  function winChance(cp, mate) {
+    if (typeof mate === "number") return mate > 0 ? 100 : 0;
+    if (typeof cp !== "number") return null;
+    return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1);
+  }
+
+  function updateOdds(data) {
+    const box = document.querySelector(".kibitz-panel .kibitz-odds");
+    if (!box) return;
+    const line = data && !data.error && !data.cancelled ? data.lines?.[0] || data.best : null;
+    const white = line ? winChance(line.whitePovCp ?? null, line.whitePovMate ?? null) : null;
+    if (white === null) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.querySelector(".kibitz-odds-white").textContent = `${Math.round(white)}%`;
+    box.querySelector(".kibitz-odds-black").textContent = `${Math.round(100 - white)}%`;
+    box.querySelector(".kibitz-odds-bar span").style.width = `${white.toFixed(1)}%`;
+    box.querySelector(".kibitz-odds-score").textContent = line.text || "";
+  }
+
+  function ensureUi(container) {
+    ensureStyle();
+    if (container.querySelector(":scope > .kibitz-toggle")) return;
+    const button = document.createElement("button");
+    button.className = "kibitz-toggle";
+    button.type = "button";
+    button.textContent = "K";
+    button.title = "Kibitz coach settings (drag to move)";
+    button.setAttribute("aria-label", "Kibitz coach settings");
+    button.setAttribute("aria-expanded", "false");
+
+    const panel = document.createElement("div");
+    panel.className = "kibitz-panel";
+    panel.hidden = true;
+    panel.innerHTML = `
+      <div class="kibitz-odds" hidden>
+        <div class="kibitz-odds-head"><span>Win odds</span><span class="kibitz-odds-score"></span></div>
+        <div class="kibitz-odds-bar"><span></span></div>
+        <div class="kibitz-odds-legend">
+          <span>White <b class="kibitz-odds-white">50%</b></span>
+          <span>Black <b class="kibitz-odds-black">50%</b></span>
+        </div>
+      </div>
+      <div class="kibitz-row"><span>Top moves</span><div class="kibitz-seg" role="group" aria-label="Number of moves shown">
+        ${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-n="${n}">${n}</button>`).join("")}
+      </div></div>
+      <div class="kibitz-row"><label for="kibitz-engine">Engine</label><select id="kibitz-engine">
+        <option value="lite">SF Lite</option>
+        <option value="full">SF Full</option>
+        <optgroup label="Maia">
+          <option value="maia-1100">Maia 1100</option>
+          <option value="maia-1200">Maia 1200</option>
+          <option value="maia-1300">Maia 1300</option>
+          <option value="maia-1400">Maia 1400</option>
+          <option value="maia-1500">Maia 1500</option>
+          <option value="maia-1600">Maia 1600</option>
+          <option value="maia-1700">Maia 1700</option>
+          <option value="maia-1800">Maia 1800</option>
+          <option value="maia-1900">Maia 1900</option>
+        </optgroup>
+        <optgroup label="Maia 3">
+          <option value="maia3-5m">Maia 3 5M</option>
+          <option value="maia3-23m">Maia 3 23M</option>
+          <option value="maia3-79m">Maia 3 79M</option>
+        </optgroup>
+      </select></div>
+      <div class="kibitz-row" id="kibitz-maia3-row"><label for="kibitz-maia3-elo">Maia 3 Elo</label><select id="kibitz-maia3-elo"></select></div>
+      <div class="kibitz-row"><label for="kibitz-opp">Opponent hints</label><input id="kibitz-opp" type="checkbox"></div>
+      <div class="kibitz-row"><label for="kibitz-color">Coach</label><select id="kibitz-color">
+        <option value="auto">Auto</option><option value="white">White</option><option value="black">Black</option>
+      </select></div>
+      <div class="kibitz-row"><label for="kibitz-depth">Depth</label><select id="kibitz-depth"></select></div>
+      <div class="kibitz-build">Kibitz v${BUILD}</div>`;
+
+    let suppressClick = false;
+    attachDrag(
+      container,
+      button,
+      panel,
+      () => {
+        suppressClick = true;
+      },
+      () => {
+        suppressClick = false;
+      }
+    );
+
+    button.addEventListener("click", () => {
+      if (suppressClick) {
+        suppressClick = false;
+        return;
+      }
+      panel.hidden = !panel.hidden;
+      button.setAttribute("aria-expanded", String(!panel.hidden));
+      syncPanel();
+      applyUiPosition(container);
+    });
+    panel.querySelector(".kibitz-seg").addEventListener("click", (event) => {
+      const target = event.target.closest("button[data-n]");
+      if (target) applyConfig({ multiPv: Number(target.dataset.n) });
+    });
+    panel.querySelector("#kibitz-opp").addEventListener("change", (event) => {
+      applyConfig({ showOpponent: event.target.checked });
+    });
+    panel.querySelector("#kibitz-color").addEventListener("change", (event) => {
+      applyConfig({ myColor: event.target.value });
+    });
+    panel.querySelector("#kibitz-depth").addEventListener("change", (event) => {
+      const depth = Number(event.target.value);
+      if (Number.isFinite(depth) && depth >= 6) applyConfig({ depth });
+    });
+    panel.querySelector("#kibitz-engine").addEventListener("change", (event) => {
+      applyConfig({ engine: event.target.value });
+    });
+    panel.querySelector("#kibitz-maia3-elo").addEventListener("change", (event) => {
+      const elo = Number(event.target.value);
+      if (Number.isFinite(elo) && elo >= 0) applyConfig({ maia3Elo: elo });
+    });
+
+    container.append(button, panel);
+    applyUiPosition(container);
+    syncPanel();
+  }
+
+  function applyConfig(next) {
+    configure(next);
+    globalThis.__kibitzCoach?.configure(next);
+    globalThis.__kibitzDriver?.refresh?.();
+  }
+
+  function syncPanel() {
+    const panel = document.querySelector(".kibitz-panel");
+    if (!panel) return;
+    for (const button of panel.querySelectorAll(".kibitz-seg button")) {
+      button.classList.toggle("on", Number(button.dataset.n) === config.multiPv);
+    }
+    panel.querySelector("#kibitz-opp").checked = Boolean(config.showOpponent);
+    panel.querySelector("#kibitz-color").value = config.myColor;
+    panel.querySelector("#kibitz-engine").value = config.engine || "lite";
+    const maia = String(config.engine || "").startsWith("maia");
+    const maia3Row = panel.querySelector("#kibitz-maia3-row");
+    const maia3Elo = panel.querySelector("#kibitz-maia3-elo");
+    if (maia3Row && maia3Elo) {
+      maia3Row.hidden = !String(config.engine || "").startsWith("maia3-");
+      if (!maia3Elo.options.length) {
+        maia3Elo.innerHTML = Array.from({ length: 21 }, (_, index) => {
+          const value = 600 + index * 100;
+          return `<option value="${value}">${value}</option>`;
+        }).join("");
+      }
+      maia3Elo.value = String(config.maia3Elo || 1500);
+    }
+    const select = panel.querySelector("#kibitz-depth");
+    select.disabled = maia;
+    select.title = maia ? "Maia uses a fixed policy; depth does not apply" : "";
+    const depths = [8, 10, 12, 14, 16, 18];
+    if (!depths.includes(config.depth) && config.depth >= 6) depths.push(config.depth);
+    depths.sort((a, b) => a - b);
+    const wanted = depths.join(",");
+    if ([...select.options].map((option) => option.value).join(",") !== wanted) {
+      select.innerHTML = depths.map((d) => `<option value="${d}">${d}</option>`).join("");
+    }
+    select.value = String(config.depth);
+  }
+
+  observer = new MutationObserver((records) => {
+    if (!records.some(boardMutation)) return;
+    boardRevision++;
+    lastBoardMutation = Date.now();
+    const board = findBoard();
+    if (!board) return;
+    ensureSvg(board.parentElement);
+    ensureUi(board.parentElement);
+  });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ["style", "class"],
+  });
+
+  // Safety net for SPA navigation: if the board was swapped without a
+  // mutation we recognised, re-attach within a second.
+  upkeepTimer = setInterval(() => {
+    const board = findBoard();
+    if (!board) return;
+    if (
+      !board.parentElement.querySelector(":scope > svg.kibitz-overlay") ||
+      !board.parentElement.querySelector(":scope > .kibitz-toggle")
+    ) {
+      ensureSvg(board.parentElement);
+      ensureUi(board.parentElement);
+    }
+    if (config.uiPos) applyUiPosition(board.parentElement);
+  }, 1000);
+
+  const initialBoard = findBoard();
+  if (initialBoard) {
+    ensureSvg(initialBoard.parentElement);
+    ensureUi(initialBoard.parentElement);
+  }
+
+  const api = {
+    position,
+    draw,
+    clear: clearSvg,
+    isEmpty: () => {
+      const svg = document.querySelector("svg.kibitz-overlay");
+      return !svg || svg.childElementCount === 0;
+    },
+    configure,
+    myTurn: (turn) => {
+      const board = findBoard();
+      if (!board) return true;
+      return coachable(board, turn);
+    },
+    destroy: () => {
+      observer?.disconnect();
+      clearInterval(upkeepTimer);
+      if (storageListener) {
+        try {
+          chrome.storage.onChanged.removeListener(storageListener);
+        } catch {
+          // listener already gone
+        }
+        storageListener = null;
+      }
+      boardEl = null;
+      boardFenCache.revision = -1;
+      document.querySelectorAll("svg.kibitz-overlay, .kibitz-toggle, .kibitz-panel").forEach((el) => el.remove());
+      document.getElementById(STYLE_ID)?.remove();
+      delete globalThis.__kibitzOverlay;
+    },
+  };
+  Object.defineProperty(api, "config", { get: () => config });
+  globalThis.__kibitzOverlay = api;
+
+  // Shared settings with the toolbar popup and other tabs. The tab's
+  // localStorage stays the fast local copy; chrome.storage is the sync bus.
+  function applyRemoteConfig(remote) {
+    if (!remote || typeof remote !== "object") return;
+    const next = { ...config, ...remote };
+    if (JSON.stringify(next) === JSON.stringify(config)) return;
+    config = next;
+    try {
+      localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+    } catch {
+      // storage denied
+    }
+    syncPanel();
+    globalThis.__kibitzDriver?.refresh?.();
+  }
+
+  const shared = sharedStorage();
+  if (shared && globalThis.chrome?.storage?.onChanged) {
+    const loaded = shared.get(CONFIG_STORAGE_KEY);
+    loaded
+      ?.then((data) => {
+        const remote = data?.[CONFIG_STORAGE_KEY];
+        if (remote && typeof remote === "object") {
+          applyRemoteConfig(remote);
+        } else {
+          // First run: move this tab's existing settings into shared storage.
+          try {
+            shared.set({ [CONFIG_STORAGE_KEY]: config });
+          } catch {
+            // storage unavailable
+          }
+        }
+      })
+      .catch(() => {});
+    storageListener = (changes, area) => {
+      if (area !== "local" || !changes[CONFIG_STORAGE_KEY]) return;
+      applyRemoteConfig(changes[CONFIG_STORAGE_KEY].newValue);
+    };
+    try {
+      chrome.storage.onChanged.addListener(storageListener);
+    } catch {
+      // listener unavailable
+    }
+  }
+
+  return "kibitz overlay ready";
+})();

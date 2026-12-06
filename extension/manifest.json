@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Kibitz",
-  "version": "0.7.0",
-  "description": "Best-move arrows for lichess, powered by Stockfish running on your machine.",
+  "version": "0.8.0",
+  "description": "Best-move arrows for lichess and chess.com, powered by local chess engines.",
   "permissions": ["storage"],
   "action": {
     "default_title": "Kibitz",
@@ -22,6 +22,11 @@
     {
       "matches": ["https://lichess.org/*"],
       "js": ["content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://www.chess.com/*", "https://chess.com/*"],
+      "js": ["chesscom-content.js"],
       "run_at": "document_idle"
     }
   ],

@@ -7,9 +7,9 @@ Two ways to use it:
 
 ## 1. The lichess extension
 
-The point of the project. You play a friendly game on lichess.org; green
-numbered arrows show your best moves over the real lichess board, and
-Stockfish runs on your machine.
+The point of the project. You play a friendly game on lichess.org or
+chess.com; green numbered arrows show your best moves over the real board,
+and the engine runs on your machine.
 
 ### Install (Helium / Chrome, one time)
 
@@ -99,6 +99,19 @@ The same settings are in the toolbar popup, which opens when you click the
 Kibitz icon. The popup, the K panel and every open tab sync through
 `chrome.storage`, and the chosen engine is switched on the local server.
 
+### chess.com
+
+chess.com has a separate content script built from
+`extension/chesscom-overlay.js` and `extension/chesscom-driver.js`, so the
+site logic stays isolated from lichess. It reads the `wc-chess-board` piece
+classes and the chess.com move list for the side to move and en passant.
+
+Every feature is the same: numbered arrows, odds, draggable K panel, engine
+selection including Maia 3 ratings, opponent hints, coach color and depth.
+Live chess.com games coach your side; analysis pages coach whoever is to
+move. If the browser asks for local network access on chess.com, allow it so
+the page can reach the local server.
+
 ### Maia engines
 
 Maia is lc0 plus one network per rating, trained on human games. It gives
@@ -186,6 +199,7 @@ engine and whether its files are installed.
 - `server.js` - static files + Stockfish hint API
 - `overlay.js` - lichess board overlay: position reading, arrows, settings
 - `extension/` - the MV3 extension (`manifest.json`, `driver.js`, generated `content.js`)
+- `extension/chesscom-overlay.js`, `extension/chesscom-driver.js` - chess.com adapter, built into `chesscom-content.js`
 - `extension/popup.html`, `popup.css`, `popup.js` - the toolbar popup
 - `extension/icons/` - toolbar and store icons
 - `scripts/build-extension.mjs` - concatenates `overlay.js` + `driver.js`
