@@ -196,8 +196,8 @@ Open http://localhost:4173 after `npm start`.
 GET /api/health
 GET /api/engines
 GET /api/engine?name=lite|full|maia-1500|maia3-5m
-GET /api/hint?fen=<fen>&depth=12&multipv=3&engine=lite|full|maia-1500|maia3-5m&elo=1500
-GET /api/hint?moves=e4,e5,Nf3&depth=12&multipv=3&engine=lite|full|maia-1500|maia3-5m&elo=1500
+GET /api/hint?fen=<fen>&depth=12&multipv=3&engine=lite|full|maia-1500|maia3-5m&elo=1500&temperature=0&topP=1
+GET /api/hint?moves=e4,e5,Nf3&depth=12&multipv=3&engine=lite|full|maia-1500|maia3-5m&elo=1500&temperature=0&topP=1
 ```
 
 It returns the FEN, side to move, and ranked lines with SAN, eval and the
