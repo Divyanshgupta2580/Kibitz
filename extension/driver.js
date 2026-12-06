@@ -13,6 +13,7 @@
   let requestSeq = 0;
   let warnedOffline = false;
   let lastBoardSignature = "";
+  let lastDrawn = null;
 
   // Debug breadcrumb readable from the page DOM, so the running content
   // script can be inspected without the extension devtools.
@@ -80,6 +81,7 @@
     const position = overlay.position();
     if (!position) {
       overlay.clear();
+      lastDrawn = null;
       lastKey = "";
       return status("no-position");
     }
@@ -90,11 +92,17 @@
     const query = position.fen ? { fen: position.fen } : { moves: position.moves };
     const turn = turnOf(query);
     const key = JSON.stringify([query, turn, config.multiPv, config.depth, config.showOpponent, config.myColor]);
-    if (key === lastKey) return;
+    if (key === lastKey) {
+      // A repaint (page re-render, drag cleanup) can empty our svg without a
+      // position change. Put the last hint back instead of going silent.
+      if (lastDrawn && overlay.isEmpty?.()) overlay.draw(lastDrawn);
+      return;
+    }
     lastKey = key;
 
     if (!overlay.myTurn(turn)) {
       overlay.clear();
+      lastDrawn = null;
       return status("opponent-turn");
     }
 
@@ -110,11 +118,13 @@
         return status("cancelled");
       }
       warnedOffline = false;
+      lastDrawn = quick;
       overlay.draw(quick);
       status(`drawn-quick:${quick.lines?.length ?? 1}`);
     } catch (error) {
       if (id !== seq) return;
       overlay.clear();
+      lastDrawn = null;
       overlay.draw({ error: true, message: "localhost blocked" });
       status(`fetch-failed:${String(error?.name || error).slice(0, 40)}`);
       if (!warnedOffline) {
@@ -134,6 +144,7 @@
         const full = await requestHint(query, config.depth, config.multiPv);
         if (id !== seq) return;
         if (full.cancelled) return status("deep-cancelled");
+        lastDrawn = full;
         overlay.draw(full);
         status(`drawn:${full.lines?.length ?? 1}`);
       } catch (error) {
@@ -168,6 +179,11 @@
   // (or the filter missed one), the arrows still refresh within a second.
   setInterval(() => {
     if (document.hidden) return;
+    const overlay = globalThis.__kibitzOverlay;
+    if (!overlay) return;
+    if (lastDrawn && overlay.isEmpty?.()) {
+      overlay.draw(lastDrawn);
+    }
     const signature = boardSignature();
     if (!signature || signature === lastBoardSignature) return;
     lastBoardSignature = signature;

@@ -4,7 +4,7 @@
 (() => {
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
-  const BUILD = "0.4.1";
+  const BUILD = "0.4.2";
 
   globalThis.__kibitzOverlay?.destroy();
 
@@ -274,6 +274,13 @@
     const size = board.getBoundingClientRect().width / 8;
     const pieces = [...board.querySelectorAll("piece")];
     if (!size || !pieces.length) return null;
+
+    // Chessground marks the piece being dragged. Never read a position while
+    // a piece is in the air; keep the last stable one instead.
+    if (board.querySelector("piece.dragging")) {
+      transientRead = true;
+      return stablePosition.fen ?? null;
+    }
 
     const black = isFlipped(board);
     const squareOf = (el) => {
@@ -723,6 +730,10 @@
     position,
     draw,
     clear: clearSvg,
+    isEmpty: () => {
+      const svg = document.querySelector("svg.kibitz-overlay");
+      return !svg || svg.childElementCount === 0;
+    },
     configure,
     myTurn: (turn) => {
       const board = findBoard();
