@@ -7,6 +7,7 @@
 
   let lastKey = "";
   let timer = null;
+  let retryTimer = null;
   let seq = 0;
   let requestSeq = 0;
   let warnedOffline = false;
@@ -27,6 +28,7 @@
   function boardMutation(record) {
     const target = record.target;
     const element = target.nodeType === 1 ? target : target.parentElement;
+    if (element?.closest?.(".kibitz-overlay, .kibitz-toggle, .kibitz-panel")) return false;
     if (element?.closest?.("cg-board, .cg-wrap")) return true;
     if (element === document.body || element?.id === "main-wrap") return true;
     for (const node of record.addedNodes || []) {
@@ -66,8 +68,12 @@
       return status("no-position");
     }
 
-    const turn = turnOf(position);
-    const key = JSON.stringify([position, turn, config.multiPv, config.depth, config.showOpponent, config.myColor]);
+    // Mid-drag or mid-animation: the board was not settled, check again soon.
+    if (position.transient) retry();
+
+    const query = position.fen ? { fen: position.fen } : { moves: position.moves };
+    const turn = turnOf(query);
+    const key = JSON.stringify([query, turn, config.multiPv, config.depth, config.showOpponent, config.myColor]);
     if (key === lastKey) return;
     lastKey = key;
 
@@ -80,7 +86,7 @@
     const quickDepth = Math.max(6, Math.min(QUICK_DEPTH, config.depth - 2));
     status("requesting");
     try {
-      const quick = await requestHint(position, quickDepth, config.multiPv);
+      const quick = await requestHint(query, quickDepth, config.multiPv);
       if (id !== seq) return;
       warnedOffline = false;
       overlay.draw(quick);
@@ -99,7 +105,7 @@
 
     if (quickDepth < config.depth) {
       try {
-        const full = await requestHint(position, config.depth, config.multiPv);
+        const full = await requestHint(query, config.depth, config.multiPv);
         if (id !== seq) return;
         overlay.draw(full);
         status(`drawn:${full.lines?.length ?? 1}`);
@@ -112,7 +118,13 @@
 
   function schedule() {
     clearTimeout(timer);
+    clearTimeout(retryTimer);
     timer = setTimeout(tick, 150);
+  }
+
+  function retry() {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(tick, 300);
   }
 
   new MutationObserver((records) => {
@@ -121,6 +133,8 @@
     childList: true,
     subtree: true,
     characterData: true,
+    attributes: true,
+    attributeFilter: ["style", "class"],
   });
 
   document.addEventListener("visibilitychange", () => {

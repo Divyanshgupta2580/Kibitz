@@ -4,7 +4,7 @@
 (() => {
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
-  const BUILD = "0.3.0";
+  const BUILD = "0.3.1";
 
   globalThis.__kibitzOverlay?.destroy();
 
@@ -20,7 +20,7 @@
   let boardEl = null;
   let boardRevision = 0;
   let upkeepTimer = null;
-  const boardFenCache = { revision: -1, fen: null };
+  const boardFenCache = { revision: -1, fen: null, transient: false };
 
   function findBoard() {
     if (boardEl?.isConnected) return boardEl;
@@ -43,6 +43,7 @@
   function boardMutation(record) {
     const target = record.target;
     const element = target.nodeType === 1 ? target : target.parentElement;
+    if (element?.closest?.(".kibitz-overlay, .kibitz-toggle, .kibitz-panel")) return false;
     if (element?.closest?.("cg-board, .cg-wrap")) return true;
     if (element === document.body || element?.id === "main-wrap") return true;
     for (const node of record.addedNodes || []) {
@@ -238,6 +239,7 @@
   // Last board layout accepted from the DOM, so drags and animations do not
   // get analyzed as if they were positions.
   const stablePosition = { lastMove: null, fen: null };
+  let transientRead = false;
 
   function plausibleLayout(grid) {
     let whiteKings = 0;
@@ -335,12 +337,18 @@
       .join("|");
 
     if (stablePosition.fen && lastMoveKey === stablePosition.lastMove) {
-      // No completed move since the last read. A changed layout here means a
-      // piece is being dragged, so keep the last stable position instead.
+      // No completed move since the last read. If the layout changed anyway,
+      // a piece is mid-drag or mid-animation: keep the stable position and
+      // let the caller recheck once it settles.
+      transientRead = fen !== stablePosition.fen;
       return stablePosition.fen;
     }
-    if (!plausibleLayout(grid)) return stablePosition.fen ?? null;
+    if (!plausibleLayout(grid)) {
+      transientRead = true;
+      return stablePosition.fen ?? null;
+    }
 
+    transientRead = false;
     stablePosition.lastMove = lastMoveKey;
     stablePosition.fen = fen;
     return fen;
@@ -351,13 +359,14 @@
     if (fen) return { fen };
     const board = findBoard();
     if (board) {
-      let boardFen = boardFenCache.revision === boardRevision ? boardFenCache.fen : undefined;
-      if (boardFen === undefined) {
-        boardFen = readBoardFen(board);
+      if (boardFenCache.revision !== boardRevision) {
+        boardFenCache.fen = readBoardFen(board);
+        boardFenCache.transient = transientRead;
         boardFenCache.revision = boardRevision;
-        boardFenCache.fen = boardFen;
       }
-      if (boardFen) return { fen: boardFen };
+      if (boardFenCache.fen) {
+        return boardFenCache.transient ? { fen: boardFenCache.fen, transient: true } : { fen: boardFenCache.fen };
+      }
     }
     const moves = readMoves();
     if (moves.length) return { moves };
@@ -515,7 +524,13 @@
     ensureSvg(board.parentElement);
     ensureUi(board.parentElement);
   });
-  observer.observe(document.body, { childList: true, subtree: true });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ["style", "class"],
+  });
 
   // Safety net for SPA navigation: if the board was swapped without a
   // mutation we recognised, re-attach within a second.

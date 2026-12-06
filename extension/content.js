@@ -5,7 +5,7 @@
 (() => {
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
-  const BUILD = "0.3.0";
+  const BUILD = "0.3.1";
 
   globalThis.__kibitzOverlay?.destroy();
 
@@ -21,7 +21,7 @@
   let boardEl = null;
   let boardRevision = 0;
   let upkeepTimer = null;
-  const boardFenCache = { revision: -1, fen: null };
+  const boardFenCache = { revision: -1, fen: null, transient: false };
 
   function findBoard() {
     if (boardEl?.isConnected) return boardEl;
@@ -44,6 +44,7 @@
   function boardMutation(record) {
     const target = record.target;
     const element = target.nodeType === 1 ? target : target.parentElement;
+    if (element?.closest?.(".kibitz-overlay, .kibitz-toggle, .kibitz-panel")) return false;
     if (element?.closest?.("cg-board, .cg-wrap")) return true;
     if (element === document.body || element?.id === "main-wrap") return true;
     for (const node of record.addedNodes || []) {
@@ -239,6 +240,7 @@
   // Last board layout accepted from the DOM, so drags and animations do not
   // get analyzed as if they were positions.
   const stablePosition = { lastMove: null, fen: null };
+  let transientRead = false;
 
   function plausibleLayout(grid) {
     let whiteKings = 0;
@@ -336,12 +338,18 @@
       .join("|");
 
     if (stablePosition.fen && lastMoveKey === stablePosition.lastMove) {
-      // No completed move since the last read. A changed layout here means a
-      // piece is being dragged, so keep the last stable position instead.
+      // No completed move since the last read. If the layout changed anyway,
+      // a piece is mid-drag or mid-animation: keep the stable position and
+      // let the caller recheck once it settles.
+      transientRead = fen !== stablePosition.fen;
       return stablePosition.fen;
     }
-    if (!plausibleLayout(grid)) return stablePosition.fen ?? null;
+    if (!plausibleLayout(grid)) {
+      transientRead = true;
+      return stablePosition.fen ?? null;
+    }
 
+    transientRead = false;
     stablePosition.lastMove = lastMoveKey;
     stablePosition.fen = fen;
     return fen;
@@ -352,13 +360,14 @@
     if (fen) return { fen };
     const board = findBoard();
     if (board) {
-      let boardFen = boardFenCache.revision === boardRevision ? boardFenCache.fen : undefined;
-      if (boardFen === undefined) {
-        boardFen = readBoardFen(board);
+      if (boardFenCache.revision !== boardRevision) {
+        boardFenCache.fen = readBoardFen(board);
+        boardFenCache.transient = transientRead;
         boardFenCache.revision = boardRevision;
-        boardFenCache.fen = boardFen;
       }
-      if (boardFen) return { fen: boardFen };
+      if (boardFenCache.fen) {
+        return boardFenCache.transient ? { fen: boardFenCache.fen, transient: true } : { fen: boardFenCache.fen };
+      }
     }
     const moves = readMoves();
     if (moves.length) return { moves };
@@ -516,7 +525,13 @@
     ensureSvg(board.parentElement);
     ensureUi(board.parentElement);
   });
-  observer.observe(document.body, { childList: true, subtree: true });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ["style", "class"],
+  });
 
   // Safety net for SPA navigation: if the board was swapped without a
   // mutation we recognised, re-attach within a second.
@@ -573,6 +588,7 @@
 
   let lastKey = "";
   let timer = null;
+  let retryTimer = null;
   let seq = 0;
   let requestSeq = 0;
   let warnedOffline = false;
@@ -593,6 +609,7 @@
   function boardMutation(record) {
     const target = record.target;
     const element = target.nodeType === 1 ? target : target.parentElement;
+    if (element?.closest?.(".kibitz-overlay, .kibitz-toggle, .kibitz-panel")) return false;
     if (element?.closest?.("cg-board, .cg-wrap")) return true;
     if (element === document.body || element?.id === "main-wrap") return true;
     for (const node of record.addedNodes || []) {
@@ -632,8 +649,12 @@
       return status("no-position");
     }
 
-    const turn = turnOf(position);
-    const key = JSON.stringify([position, turn, config.multiPv, config.depth, config.showOpponent, config.myColor]);
+    // Mid-drag or mid-animation: the board was not settled, check again soon.
+    if (position.transient) retry();
+
+    const query = position.fen ? { fen: position.fen } : { moves: position.moves };
+    const turn = turnOf(query);
+    const key = JSON.stringify([query, turn, config.multiPv, config.depth, config.showOpponent, config.myColor]);
     if (key === lastKey) return;
     lastKey = key;
 
@@ -646,7 +667,7 @@
     const quickDepth = Math.max(6, Math.min(QUICK_DEPTH, config.depth - 2));
     status("requesting");
     try {
-      const quick = await requestHint(position, quickDepth, config.multiPv);
+      const quick = await requestHint(query, quickDepth, config.multiPv);
       if (id !== seq) return;
       warnedOffline = false;
       overlay.draw(quick);
@@ -665,7 +686,7 @@
 
     if (quickDepth < config.depth) {
       try {
-        const full = await requestHint(position, config.depth, config.multiPv);
+        const full = await requestHint(query, config.depth, config.multiPv);
         if (id !== seq) return;
         overlay.draw(full);
         status(`drawn:${full.lines?.length ?? 1}`);
@@ -678,7 +699,13 @@
 
   function schedule() {
     clearTimeout(timer);
+    clearTimeout(retryTimer);
     timer = setTimeout(tick, 150);
+  }
+
+  function retry() {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(tick, 300);
   }
 
   new MutationObserver((records) => {
@@ -687,6 +714,8 @@
     childList: true,
     subtree: true,
     characterData: true,
+    attributes: true,
+    attributeFilter: ["style", "class"],
   });
 
   document.addEventListener("visibilitychange", () => {
