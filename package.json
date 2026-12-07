@@ -18,5 +18,14 @@
     "cm-chessboard": "^8.15.8",
     "stockfish": "^19.0.1"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "author": "DLA <darshanlarekal@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/darshanlarekal/Kibitz.git"
+  },
+  "homepage": "https://github.com/darshanlarekal/Kibitz#readme",
+  "bugs": {
+    "url": "https://github.com/darshanlarekal/Kibitz/issues"
+  }
 }

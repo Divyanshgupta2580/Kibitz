@@ -535,6 +535,8 @@ commit engine binaries, model weights, or logs.
 
 Kibitz is released under the [MIT License](LICENSE).
 
+Copyright (c) 2026 DLA.
+
 The engines are separate programs with their own licenses. Stockfish, lc0,
 and the Maia 1 networks are GPL-3.0. Maia 3 is AGPL-3.0. chess.js is
 BSD-2-Clause and cm-chessboard is MIT. See [THIRD_PARTY.md](THIRD_PARTY.md)
