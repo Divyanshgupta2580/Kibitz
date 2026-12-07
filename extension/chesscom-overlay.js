@@ -5,7 +5,7 @@
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
   const CONFIG_STORAGE_KEY = "kibitz.config";
-  const BUILD = "0.8.1";
+  const BUILD = "0.8.2";
 
   globalThis.__kibitzOverlay?.destroy();
 
@@ -102,15 +102,9 @@
     return color;
   }
 
-  // Chess.com review and analysis boards have no live turn. Coach whoever is
-  // to move there; in a live game coach only the player's side.
-  function reviewingPosition() {
-    const path = location.pathname;
-    return path.startsWith("/analysis") || path.startsWith("/games/") || path.startsWith("/library");
-  }
-
+  // Coach one side at a time. Review pages have no running game, so Auto
+  // takes the side from the board orientation. Opponent hints lifts it.
   function coachable(board, turn) {
-    if (reviewingPosition()) return true;
     return turn === myColor(board) || Boolean(config.showOpponent);
   }
 

@@ -314,9 +314,10 @@ The adapter reads:
 - The chess.com move list for the side to move and completed moves.
 - Last-move highlights for en passant.
 
-Live games coach your side only. Analysis and review pages coach whoever is
-to move. Bot games work. Board and piece themes do not break the reader,
-because it uses DOM classes rather than colors.
+Kibitz coaches one side at a time. With Opponent hints off, only your side
+gets arrows on live games, analysis, and review. Bot games work. Board and
+piece themes do not break the reader, because it uses DOM classes rather than
+colors.
 
 If the browser asks for local network access on chess.com, allow it so the
 content script can reach `localhost:4173`.
@@ -326,8 +327,9 @@ content script can reach `localhost:4173`.
 ## Live games vs analysis
 
 On lichess, the side to move in a live game comes from the running clock. On
-chess.com, it comes from the move list. On analysis and finished-game review
-pages, Kibitz coaches whoever is to move.
+chess.com, it comes from the move list. Analysis pages and finished-game
+review have no running clock, so Auto takes the coached side from the board
+orientation. Turn on Opponent hints to see arrows for both sides.
 
 The coached color is remembered per game on lichess, and per `/game/` URL on
 chess.com. That way flipping the board does not silently change who gets

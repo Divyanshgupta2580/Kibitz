@@ -5,7 +5,7 @@
   const NS = "http://www.w3.org/2000/svg";
   const CONFIG_KEY = "kibitz.overlay.config";
   const CONFIG_STORAGE_KEY = "kibitz.config";
-  const BUILD = "0.8.1";
+  const BUILD = "0.8.2";
 
   globalThis.__kibitzOverlay?.destroy();
 
@@ -96,14 +96,9 @@
     return color;
   }
 
-  // Live games render clocks; analysis boards and finished games do not. In
-  // review the useful hint is for whoever is to move, not for "my" color.
-  function reviewingPosition() {
-    return !document.querySelector(".rclock");
-  }
-
+  // Coach one side at a time. Analysis and review pages have no clock, so
+  // Auto takes the side from the board orientation. Opponent hints lifts it.
   function coachable(board, turn) {
-    if (reviewingPosition()) return true;
     return turn === myColor(board) || Boolean(config.showOpponent);
   }
 
