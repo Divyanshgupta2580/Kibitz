@@ -24,9 +24,14 @@
 
 <p align="center"><sub>Real Maia 3 hints on lichess. The arrows update after 1.e4.</sub></p>
 
-> Kibitz is for analysis, study, and unrated practice. Engine assistance in
-> live rated games violates both sites' fair-play rules and can get your
-> account closed.
+> **Fair play and risk.** Kibitz is for analysis, study, and unrated
+> practice. Do not use engine assistance in live or rated games, tournaments,
+> or any game where outside help is not allowed. Respect your opponents and
+> the rules of the sites you use. The authors and contributors are not
+> affiliated with lichess or chess.com and accept no responsibility or
+> liability for account bans, suspensions, rating loss, or any other
+> consequence. You use this software at your own risk. Read the full
+> [disclaimer](DISCLAIMER.md).
 
 ## Contents
 
@@ -39,6 +44,7 @@
 - [chess.com](#chesscom)
 - [Troubleshooting](#troubleshooting)
 - [Hint API](#hint-api)
+- [Disclaimer](#disclaimer)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -455,6 +461,7 @@ and it also supports chess.com.
 - `engines/` - local engine builds and networks, gitignored.
 - `assets/` - logo, mark, and the demo GIF.
 - `LICENSE` - MIT.
+- `DISCLAIMER.md` - fair play and liability notice.
 - `CONTRIBUTING.md` - development and pull request guide.
 - `THIRD_PARTY.md` - engine and asset licenses.
 - `coach.js` - in-page Stockfish worker for the no-install variant.
@@ -492,6 +499,21 @@ run at any time:
 - Copy FEN and open the position in analysis.
 
 ---
+
+## Disclaimer
+
+Kibitz is for analysis, study, and unrated practice. Do not use engine
+assistance in live or rated games, tournaments, or any game where outside
+help is not allowed. Respect your opponents and the rules of the sites you
+use.
+
+The authors and contributors are not affiliated with lichess.org or
+chess.com and accept no responsibility or liability for account bans,
+suspensions, rating loss, tournament disqualification, lost games, data
+loss, or any other consequence arising from the use or misuse of this
+software. You use Kibitz entirely at your own risk.
+
+Read [DISCLAIMER.md](DISCLAIMER.md) for the full text.
 
 ## Contributing
 

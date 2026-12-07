@@ -4,8 +4,9 @@ Thanks for taking a look. Kibitz is a local coach for lichess and chess.com,
 with separate site adapters and multiple engines. Small, focused changes are
 easiest to review.
 
-Use Kibitz for analysis, study, and unrated practice. Please do not add
-features whose purpose is to hide engine assistance in live rated games.
+Use Kibitz for analysis, study, and unrated practice. Read
+[DISCLAIMER.md](DISCLAIMER.md). Please do not add features whose purpose is
+to hide engine assistance in live rated games.
 
 ## Development setup
 
